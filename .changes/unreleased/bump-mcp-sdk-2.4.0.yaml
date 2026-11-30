@@ -1,0 +1,3 @@
+kind: fix
+body: Bump @modelcontextprotocol/node to 2.1.2 and @modelcontextprotocol/server to 2.4.0. Node 2.1.2 peers on server ^2.4.0 and no longer needs a direct hono dependency.
+time: 2026-11-30T23:30:00Z
