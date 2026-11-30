@@ -10,6 +10,8 @@ import { V2 as V2Namespace } from '../v2/index';
 
 import { V1 as V1Namespace } from './index';
 
+import type { components } from '../generated/openapi-types';
+import type { Content } from '../v2/content';
 import type { AiAgents, AiAgents as AiAgentsTypes } from './ai-agents';
 import type { Charts } from './charts';
 import type { Dashboards } from './dashboards';
@@ -26,8 +28,6 @@ import type { Spaces } from './spaces';
 import type { Tags } from './tags';
 import type { Users } from './users';
 import type { Validation } from './validation';
-import type { components } from '../generated/openapi-types';
-import type { Content } from '../v2/content';
 
 // Re-export domain namespaces
 export type {

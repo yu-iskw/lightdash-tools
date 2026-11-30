@@ -53,10 +53,10 @@ import {
   parseDashboardChangesBody,
 } from './schemas/index.js';
 
-import type { MoveChartSource, MoveContentType } from './developer-helpers.js';
 import type { ResolvedProjectScope } from '../../governance/project-scope.js';
 import type { McpContextProvider } from '../../server/request-context.js';
 import type { TextContent } from '../shared.js';
+import type { MoveChartSource, MoveContentType } from './developer-helpers.js';
 import type { McpServer, ServerContext } from '@modelcontextprotocol/server';
 
 type GetSavedChart = (id: string) => Promise<Record<string, unknown>>;

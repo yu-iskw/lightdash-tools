@@ -7,8 +7,8 @@ import { formatPromptProjectUuidLine } from '../../../tools/lib/schema-fields.js
 
 import { CONTENT_DEVELOPER_DEFAULT_INVARIANT_IDS } from './invariants.js';
 
-import type { ContentDeveloperPlaybookTopic } from './resources/playbooks.js';
 import type { PromptContextSpec } from '../../lib/prompt-context.js';
+import type { ContentDeveloperPlaybookTopic } from './resources/playbooks.js';
 
 const TOPIC_DASHBOARDS = 'dashboards' as const satisfies ContentDeveloperPlaybookTopic;
 const TOPIC_DASHBOARD_DESIGN = 'dashboard-design' as const satisfies ContentDeveloperPlaybookTopic;

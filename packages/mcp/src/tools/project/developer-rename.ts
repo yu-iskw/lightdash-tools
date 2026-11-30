@@ -38,6 +38,8 @@ import {
   renameImpactFromChanges,
 } from './rename-instruction.js';
 
+import type { PreviewBaseline } from '../../policy/preview-ledger.js';
+import type { McpContextProvider } from '../../server/request-context.js';
 import type {
   ChartRenameInstruction,
   DashboardFilterRenameInstruction,
@@ -45,8 +47,6 @@ import type {
   RenameInstruction,
   RenameKind,
 } from './rename-instruction.js';
-import type { PreviewBaseline } from '../../policy/preview-ledger.js';
-import type { McpContextProvider } from '../../server/request-context.js';
 import type { LightdashClient } from '@lightdash-tools/client';
 import type { components } from '@lightdash-tools/common';
 import type { McpServer } from '@modelcontextprotocol/server';

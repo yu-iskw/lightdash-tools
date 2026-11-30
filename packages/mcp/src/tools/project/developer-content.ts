@@ -78,9 +78,9 @@ import {
   parseDashboardUpdateBody,
 } from './schemas/index.js';
 
-import type { MoveChartSource, MoveContentType } from './developer-helpers.js';
 import type { PreviewResourceKind } from '../../policy/preview-ledger.js';
 import type { McpContextProvider } from '../../server/request-context.js';
+import type { MoveChartSource, MoveContentType } from './developer-helpers.js';
 import type { components, UpsertChartAsCodeBody } from '@lightdash-tools/common';
 import type { McpServer } from '@modelcontextprotocol/server';
 

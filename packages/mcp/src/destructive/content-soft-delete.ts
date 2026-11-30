@@ -10,9 +10,9 @@ import { uuidOrSlugField } from '../tools/lib/schema-fields.js';
 import { buildContentPrecondition } from './precondition.js';
 import { registerDestructiveDeleteTool } from './register-destructive-tool.js';
 
+import type { McpContextProvider } from '../server/request-context.js';
 import type { ScopedDestructiveArgs } from './register-destructive-tool.js';
 import type { DestructiveOperationSpec, DestructiveResourceType } from './types.js';
-import type { McpContextProvider } from '../server/request-context.js';
 import type { Dashboard, LightdashClient, SavedChart } from '@lightdash-tools/client';
 import type { McpServer } from '@modelcontextprotocol/server';
 

@@ -10,8 +10,8 @@ import {
 import { getDefaultProfile } from '../profiles/index.js';
 import { registerTools } from '../tools/registry.js';
 
-import type { McpContextProvider } from './request-context.js';
 import type { ProfileDefinition } from '../profiles/types.js';
+import type { McpContextProvider } from './request-context.js';
 import type { McpServer } from '@modelcontextprotocol/server';
 
 export type RegisterCapabilitiesOptions = {

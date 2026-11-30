@@ -13,8 +13,8 @@ import { hasRequiredScopes } from './token-scopes.js';
 import { TokenValidationError } from './token-validation-error.js';
 import { buildWwwAuthenticateHeader } from './www-authenticate.js';
 
-import type { ValidatedLightdashUser } from './lightdash-token-validation.js';
 import type { McpHttpConfig } from '../../config/load-mcp-config.js';
+import type { ValidatedLightdashUser } from './lightdash-token-validation.js';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 
 export interface OAuthAuthSuccess {
