@@ -1,0 +1,3 @@
+kind: chore
+body: Apply pnpm audit fixes. Vitest and @vitest/coverage-v8 are 4.1.12, hono is ^4.13.23, and the smol-toml override is 1.9.1.
+time: 2026-11-30T23:25:00Z
