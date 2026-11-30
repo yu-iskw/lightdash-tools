@@ -1,3 +1,3 @@
 kind: chore
-body: Apply pnpm audit fixes. Vitest and @vitest/coverage-v8 are 4.1.12, hono is ^4.13.23, and the smol-toml override is 1.9.1.
+body: Apply pnpm audit fixes. Vitest and @vitest/coverage-v8 are 4.1.12, hono is ^4.13.23, eslint-plugin-sonarjs is ^4.2.3, and the smol-toml override is 1.9.1. minimatch is pinned to 11.0.9, and eslint-plugin-import-x is ^4.18.1 so that pin still loads.
 time: 2026-11-30T23:25:00Z

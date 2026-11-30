@@ -6,8 +6,8 @@ import { applyAgentChange } from './apply-agent-change';
 import { recordApplyFailure } from './apply-context';
 import { applyEvaluationChange } from './apply-evaluation-change';
 
-import type { ApplyBundleContext, ApplyBundleDiffFailure } from './apply-context';
 import type { LightdashClient } from '../client';
+import type { ApplyBundleContext, ApplyBundleDiffFailure } from './apply-context';
 import type { BundleDiffChange, LightdashAiAgentBundle } from '@lightdash-tools/common';
 
 export type { ApplyBundleDiffFailure } from './apply-context';

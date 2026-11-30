@@ -21,8 +21,8 @@ import { mintMcpAccessToken } from './mcp-access-token.js';
 import { InMemoryOAuthBrokerStore } from './pending-store.js';
 import { verifyPkce } from './pkce.js';
 
-import type { IssuedAuthorizationCode, OAuthBrokerStore } from './pending-store.js';
 import type { McpHttpConfig } from '../../config/load-mcp-config.js';
+import type { IssuedAuthorizationCode, OAuthBrokerStore } from './pending-store.js';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 
 /** Schemes that must never be used as OAuth redirect targets. */

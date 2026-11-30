@@ -6,9 +6,9 @@
 import { ProjectScopeError } from '../../governance/project-scope.js';
 import { toolErrorResult, withLightdashBlockedMarker } from '../shared.js';
 
-import type { NormalizedQueryResult } from './result-normalizer.js';
 import type { ContentReaderWarning, ContentReaderWarningCode } from '../../policy/envelope.js';
 import type { TextContent, ToolErrorExtras } from '../shared.js';
+import type { NormalizedQueryResult } from './result-normalizer.js';
 
 /** Policy denials that should audit as `blocked` (stripped `_lightdashBlocked` marker). */
 const BLOCKED_POLICY_CODES = new Set([
