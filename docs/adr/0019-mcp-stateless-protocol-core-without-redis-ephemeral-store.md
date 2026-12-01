@@ -4,7 +4,7 @@ Date: 2026-08-03
 
 ## Status
 
-Accepted
+Accepted. Refresh-storage parts superseded by [36. MCP OAuth optional refresh with pluggable server-side store](0036-mcp-oauth-optional-refresh-with-pluggable-store.md).
 
 Supersedes former ADR-0016 (pluggable Redis/memory ephemeral store) — Redis is **not** current law.
 
