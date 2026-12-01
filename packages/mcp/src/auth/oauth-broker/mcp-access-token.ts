@@ -25,6 +25,13 @@ export interface McpAccessTokenPayload {
   exp: number;
 }
 
+export class McpAccessTokenExpiredError extends Error {
+  constructor() {
+    super('Upstream Lightdash access token is already expired');
+    this.name = 'McpAccessTokenExpiredError';
+  }
+}
+
 function deriveEncryptionKey(config: McpHttpConfig): Buffer {
   if (!config.oauthClientSecret) {
     throw new Error('OAuth client secret is required to protect MCP access tokens');
@@ -76,7 +83,7 @@ export function mintMcpAccessToken(
   const exp = Math.floor(input.expiresAtMs / 1000);
   const expiresIn = exp - nowSeconds;
   if (expiresIn <= 0) {
-    throw new Error('Upstream Lightdash access token is already expired');
+    throw new McpAccessTokenExpiredError();
   }
 
   const payload: McpAccessTokenPayload = {

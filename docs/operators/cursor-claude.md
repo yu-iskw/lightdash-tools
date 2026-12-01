@@ -59,6 +59,8 @@ Use Cloudflare quick tunnel so Cursor’s post-callback Mozilla GETs to PRM/AS m
    docker compose -f docker-compose.dev.yml up --build -d
    ```
 
+   To exercise refresh, set `LIGHTDASH_TOOLS_OAUTH_STORE` and `COMPOSE_PROFILES` to the same name before that command. See [Local Compose](mcp-oauth.md#local-compose).
+
 4. Register in Lightdash:
 
    ```text
@@ -75,6 +77,7 @@ Clients/gateways may send `X-Lightdash-Project: <projectUuid>` so the MCP proces
 
 ## Troubleshooting
 
+- `invalid_client` / `Unknown client_id` after an MCP process restart → Claude Code keeps the saved `client_id`. When `LIGHTDASH_TOOLS_OAUTH_STORE` is set, the broker reads that registration back and login can continue. When the store is unset, the registration lives only in that process. Run `claude mcp logout <name>`, then log in again so Claude calls `/oauth/register`.
 - `401` without `resource_metadata` → server not in OAuth mode (missing client credentials / public URL).
 - OAuth redirect errors → confirm Lightdash app redirect is exactly `{PUBLIC_URL}/oauth/callback`.
 - Discovery fails → open `/.well-known/oauth-protected-resource` and `/.well-known/oauth-authorization-server` on the MCP host.

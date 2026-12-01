@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { EventEmitter } from 'node:events';
 
 import { SecretString } from '@lightdash-tools/client';
@@ -7,6 +7,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { makeTestMcpHttpConfig } from '../../config/test-mcp-http-config.js';
 
 import { buildBrokerAuthorizationServerMetadata } from './as-metadata.js';
+import { createSealedClientDirectory, InMemoryClientKv } from './client-directory.js';
 import {
   buildLightdashAuthorizeUrl,
   exchangeLightdashAuthorizationCode,
@@ -135,6 +136,7 @@ describe('oauth broker helpers', () => {
     expect(metadata.authorization_endpoint).toBe('https://mcp.example.com/oauth/authorize');
     expect(metadata.token_endpoint).toBe('https://mcp.example.com/oauth/token');
     expect(metadata.registration_endpoint).toBe('https://mcp.example.com/oauth/register');
+    expect(metadata.grant_types_supported).toEqual(['authorization_code']);
   });
 
   it('moves token and DCR onto an extra invoke origin while issuer stays public', () => {
@@ -667,5 +669,80 @@ describe('oauth broker DCR + authorize binding', () => {
     expect((res.body as { error: string; error_description: string }).error).toBe('invalid_grant');
     expect((res.body as { error_description: string }).error_description).toBe('resource mismatch');
     expect(await store.getCode(issued!.code)).toBeDefined();
+  });
+});
+
+describe('oauth broker client directory', () => {
+  const redirectUri = 'http://127.0.0.1:8787/callback';
+
+  async function register(broker: ReturnType<typeof createOAuthBroker>): Promise<string> {
+    const registerRes = mockRes();
+    await broker.handle(
+      mockReq('POST', '/oauth/register', `redirect_uris=${encodeURIComponent(redirectUri)}`),
+      registerRes,
+      '/oauth/register',
+    );
+    expect(registerRes.statusCode).toBe(201);
+    return (registerRes.body as { client_id: string }).client_id;
+  }
+
+  function authorize(broker: ReturnType<typeof createOAuthBroker>, clientId: string) {
+    const challenge = createHash('sha256').update('verifier').digest('base64url');
+    const res = mockRes();
+    const pending = broker.handle(
+      mockReq('GET', authorizeUrl(clientId, redirectUri, challenge)),
+      res,
+      '/oauth/authorize',
+    );
+    return pending.then(() => res);
+  }
+
+  it('authorizes a client after process memory is gone when the directory has the row', async () => {
+    const directory = createSealedClientDirectory(new InMemoryClientKv(), { key: randomBytes(32) });
+    const first = createOAuthBroker(
+      baseConfig(),
+      new InMemoryOAuthBrokerStore({ clientDirectory: directory }),
+    );
+    const clientId = await register(first);
+    const restarted = createOAuthBroker(
+      baseConfig(),
+      new InMemoryOAuthBrokerStore({ clientDirectory: directory }),
+    );
+
+    const res = await authorize(restarted, clientId);
+    expect(res.statusCode).toBe(302);
+  });
+
+  it('rejects a tampered redirect row and deletes it', async () => {
+    const kv = new InMemoryClientKv();
+    const directory = createSealedClientDirectory(kv, { key: randomBytes(32) });
+    const first = createOAuthBroker(
+      baseConfig(),
+      new InMemoryOAuthBrokerStore({ clientDirectory: directory }),
+    );
+    const clientId = await register(first);
+    const [digest, raw] = [...kv.rows.entries()][0]!;
+    const blob = JSON.parse(raw) as { redirectUris: string[]; sealed: string; createdAt: number };
+    blob.redirectUris = ['https://attacker.example/cb'];
+    kv.rows.set(digest, JSON.stringify(blob));
+
+    const restarted = createOAuthBroker(
+      baseConfig(),
+      new InMemoryOAuthBrokerStore({ clientDirectory: directory }),
+    );
+    const res = await authorize(restarted, clientId);
+    expect(res.statusCode).toBe(400);
+    expect((res.body as { error: string }).error).toBe('invalid_client');
+    expect(kv.rows.size).toBe(0);
+  });
+
+  it('rejects a saved client id when the store is unset', async () => {
+    const first = createOAuthBroker(baseConfig(), new InMemoryOAuthBrokerStore());
+    const clientId = await register(first);
+    const restarted = createOAuthBroker(baseConfig(), new InMemoryOAuthBrokerStore());
+
+    const res = await authorize(restarted, clientId);
+    expect(res.statusCode).toBe(400);
+    expect((res.body as { error: string }).error).toBe('invalid_client');
   });
 });

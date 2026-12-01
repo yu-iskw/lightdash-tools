@@ -1,5 +1,29 @@
 # Changelog
 
+## [0.25.0] - 2026-12-01
+
+### Features
+
+- Add content-developer tools list_rename_fields, preview_rename, rename_chart, rename_dashboard_filter, and rename_project. They repair a missing field or model through the Lightdash v1 rename API, and each write needs a validated previewToken of kind rename from confirm_preview.
+- Pin Lightdash OpenAPI types to release 2.487.0 so content search can include documents and project MCP server lists include attachedAgentCount.
+- Pin Lightdash OpenAPI types to release 2.603.0 so generated client types include agent identity, query cost estimates, and python query contracts.
+- Add optional OAuth refresh tokens backed by a Postgres, Redis, or Firestore store
+- Keep MCP OAuth dynamic client registrations in the OAuth store across process restarts
+
+### Bug Fixes
+
+- Bump zod to 4.6.7 (direct deps and pnpm override) so the SBOM High/Critical gate clears GHSA-mrhx-c7xc-m3w5.
+- Pin axios to 1.21.1 and brace-expansion to 5.0.12 so the SBOM High/Critical gate clears the axios 1.19.0 and brace-expansion 5.0.9 advisories.
+- Pin @modelcontextprotocol/client to 2.4.0 and source-map-js to 1.2.2 so the SBOM High/Critical gate clears GHSA-6qxp-vccf-f47h and GHSA-68fv-2mgg-jv7q.
+- Bump @modelcontextprotocol/node to 2.1.2 and @modelcontextprotocol/server to 2.4.0. Node 2.1.2 peers on server ^2.4.0 and no longer needs a direct hono dependency.
+- Authenticate OAuth refresh family and session fields before revoking a family
+
+### Chores
+
+- Apply pnpm audit fixes. Vitest and @vitest/coverage-v8 are 4.1.12, hono is ^4.13.23, eslint-plugin-sonarjs is ^4.2.3, eslint-plugin-unicorn is ^79.0.0, and the smol-toml override is 1.9.1. minimatch is pinned to 11.0.9, and eslint-plugin-import-x is ^4.18.1 so that pin still loads.
+- Add Compose profiles to run the OAuth refresh store locally
+- Add a TLC check for the OAuth refresh-token family
+
 ## [0.24.0] - 2026-09-11
 
 ### Bug Fixes

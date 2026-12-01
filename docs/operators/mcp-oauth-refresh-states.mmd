@@ -1,0 +1,50 @@
+---
+title: "MCP refresh token"
+---
+stateDiagram-v2
+  state "Legend" as legend {
+    lg0: start
+    lg1: usable
+    lg2: waiting
+    lg3: refreshing
+    lg4: renewed
+    lg5: stopped
+  }
+  class lg0 tan
+  class lg1 blue
+  class lg2 yellow
+  class lg3 purple
+  class lg4 teal
+  class lg5 pink
+  s0: Not signed in
+  s1: Signed in
+  s2: Handle deleted
+  s3: Refresh in flight
+  s4: Access token expired
+  s5: Session over
+  s6: Family revoked
+  s7: New handle issued
+  [*] --> s0
+  s0 --> s1: you sign in
+  s1 --> s2: the stored row does not authenticate
+  s1 --> s3: you refresh
+  s1 --> s4: the access token expires
+  s1 --> s5: the session cap passes
+  s3 --> s1: Lightdash is down
+  s3 --> s2: the broker crashes before Lightdash answers or the new refresh token cannot be stored or Lightdash rejects the refresh
+  s3 --> s6: the same handle is presented again
+  s3 --> s7: Lightdash rotates and a new handle is stored
+  s4 --> s5: the session cap passes
+  s4 --> s2: the stored row does not authenticate
+  s4 --> s3: you refresh
+  s5 --> s6: you refresh after the session cap
+  s3 --> s4: Lightdash is down [access token already expired]
+  s7 --> s6: the old handle is presented again
+  class s0 tan
+  class s1 blue
+  class s2 pink
+  class s3 purple
+  class s4 blue
+  class s5 yellow
+  class s6 pink
+  class s7 teal

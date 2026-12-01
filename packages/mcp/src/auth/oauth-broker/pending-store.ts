@@ -1,12 +1,15 @@
 /**
  * OAuth broker pending / codes / DCR clients (ADR-0007 / ADR-0019).
  *
- * All values are JSON-serializable. Backend: in-memory only — process-local.
- * Multi-instance OAuth authorization/code exchange needs sticky `/oauth/*` or a single replica.
+ * Pending authorizations and authorization codes stay process-local.
+ * Client registrations are write-through to `ClientDirectory` when the OAuth store is on.
+ * Multi-instance authorization-code exchange still needs sticky `/oauth/*` or a single replica.
  * Issued MCP access tokens are self-contained and do not depend on this store after exchange.
  */
 
 import { randomBytes } from 'node:crypto';
+
+import { CLIENT_DIRECTORY_TTL_MS, type ClientDirectory } from './client-directory.js';
 
 export interface PendingAuthorization {
   /** Broker state sent to Lightdash (opaque). */
@@ -36,6 +39,11 @@ export interface IssuedAuthorizationCode {
   accessToken: string;
   expiresIn?: number;
   tokenType: string;
+  /**
+   * Upstream Lightdash refresh token, held only until `/oauth/token` stores it.
+   * Absent when refresh storage is off.
+   */
+  lightdashRefreshToken?: string;
   /** Exact RFC 8707 MCP protected-resource URI bound during authorization. */
   resource: string;
   /** MCP authorization scope. */
@@ -53,8 +61,8 @@ export interface RegisteredClient {
 export const DEFAULT_PENDING_TTL_MS = 10 * 60 * 1000;
 /** Issued broker authorization code TTL (RFC 6749 recommends ≤10m; keep short). */
 export const DEFAULT_CODE_TTL_MS = 60 * 1000;
-/** Registered DCR clients TTL (long enough for interactive OAuth). */
-export const DEFAULT_CLIENT_TTL_MS = 24 * 60 * 60 * 1000;
+/** Registered DCR clients TTL. Matches the durable directory so a restart cannot revive a dropped client. */
+export const DEFAULT_CLIENT_TTL_MS = CLIENT_DIRECTORY_TTL_MS;
 export const DEFAULT_MAX_PENDING = 10_000;
 export const DEFAULT_MAX_CODES = 10_000;
 export const DEFAULT_MAX_CLIENTS = 10_000;
@@ -66,10 +74,12 @@ export type OAuthBrokerStoreOptions = {
   maxPending?: number;
   maxCodes?: number;
   maxClients?: number;
+  /** When set, register writes through and getClient reads through after a memory miss. */
+  clientDirectory?: ClientDirectory;
 };
 
 /**
- * OAuth broker ephemeral store (ADR-0019). In-memory only (process-local).
+ * OAuth broker ephemeral store (ADR-0019). Pending and codes stay process-local.
  * Async methods keep call sites await-uniform for future backends if needed.
  */
 export interface OAuthBrokerStore {
@@ -86,6 +96,7 @@ export interface OAuthBrokerStore {
       accessToken: string;
       expiresIn?: number;
       tokenType?: string;
+      lightdashRefreshToken?: string;
     },
   ): Promise<IssuedAuthorizationCode | undefined>;
   /** Atomic get+delete for one-time code consume. */
@@ -111,6 +122,7 @@ export class InMemoryOAuthBrokerStore implements OAuthBrokerStore {
   private readonly maxPending: number;
   private readonly maxCodes: number;
   private readonly maxClients: number;
+  private readonly clientDirectory: ClientDirectory | undefined;
 
   constructor(options: OAuthBrokerStoreOptions = {}) {
     this.pendingTtlMs = options.pendingTtlMs ?? DEFAULT_PENDING_TTL_MS;
@@ -119,6 +131,7 @@ export class InMemoryOAuthBrokerStore implements OAuthBrokerStore {
     this.maxPending = options.maxPending ?? DEFAULT_MAX_PENDING;
     this.maxCodes = options.maxCodes ?? DEFAULT_MAX_CODES;
     this.maxClients = options.maxClients ?? DEFAULT_MAX_CLIENTS;
+    this.clientDirectory = options.clientDirectory;
   }
 
   /**
@@ -136,12 +149,38 @@ export class InMemoryOAuthBrokerStore implements OAuthBrokerStore {
       createdAt: Date.now(),
     };
     this.clients.set(client.clientId, client);
+    if (this.clientDirectory) {
+      try {
+        await this.clientDirectory.put({
+          clientId: client.clientId,
+          redirectUris: [...client.redirectUris],
+          createdAt: client.createdAt,
+        });
+      } catch (error) {
+        this.clients.delete(client.clientId);
+        const name = error instanceof Error ? error.name : 'Error';
+        console.error(`OAuth client directory write failed (${name})`);
+        return undefined;
+      }
+    }
     return client;
   }
 
   async getClient(clientId: string): Promise<RegisteredClient | undefined> {
     this.cleanup();
-    return this.clients.get(clientId);
+    const cached = this.clients.get(clientId);
+    if (cached || !this.clientDirectory) return cached;
+    const stored = await this.clientDirectory.get(clientId);
+    if (!stored) return undefined;
+    const client: RegisteredClient = {
+      clientId,
+      redirectUris: new Set(stored.redirectUris),
+      createdAt: stored.createdAt,
+    };
+    if (this.clients.size < this.maxClients) {
+      this.clients.set(clientId, client);
+    }
+    return client;
   }
 
   /** True when clientId is registered and redirectUri is an exact registered URI. */
@@ -184,6 +223,7 @@ export class InMemoryOAuthBrokerStore implements OAuthBrokerStore {
       accessToken: string;
       expiresIn?: number;
       tokenType?: string;
+      lightdashRefreshToken?: string;
     },
   ): Promise<IssuedAuthorizationCode | undefined> {
     this.cleanup();
@@ -199,6 +239,9 @@ export class InMemoryOAuthBrokerStore implements OAuthBrokerStore {
       accessToken: tokens.accessToken,
       expiresIn: tokens.expiresIn,
       tokenType: tokens.tokenType ?? 'Bearer',
+      ...(tokens.lightdashRefreshToken
+        ? { lightdashRefreshToken: tokens.lightdashRefreshToken }
+        : {}),
       resource: pending.resource,
       scope: pending.scope,
       createdAt: Date.now(),

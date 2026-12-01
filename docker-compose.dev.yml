@@ -16,6 +16,22 @@ services:
       LIGHTDASH_TOOLS_MCP_HTTP_PORT: 8080
       # Optional: LIGHTDASH_TOOLS_MCP_PROFILES=content-reader,content-developer
       # LIGHTDASH_TOOLS_MCP_PUBLIC_URL comes from .env (ephemeral *.trycloudflare.com host)
+      # In-network store URLs. These override a localhost URL from .env.
+      # Unused when LIGHTDASH_TOOLS_OAUTH_STORE is unset or names another backend.
+      LIGHTDASH_TOOLS_OAUTH_STORE_POSTGRES_URL: postgres://oauth:${OAUTH_STORE_PASSWORD:-oauth}@postgres:5432/oauth
+      LIGHTDASH_TOOLS_OAUTH_STORE_REDIS_URL: redis://redis:6379
+      LIGHTDASH_TOOLS_OAUTH_STORE_FIRESTORE_PROJECT: ${LIGHTDASH_TOOLS_OAUTH_STORE_FIRESTORE_PROJECT:-local-oauth}
+      FIRESTORE_EMULATOR_HOST: firestore:8080
+    depends_on:
+      postgres:
+        condition: service_healthy
+        required: false
+      redis:
+        condition: service_healthy
+        required: false
+      firestore:
+        condition: service_healthy
+        required: false
     healthcheck:
       test:
         - CMD
@@ -26,3 +42,39 @@ services:
       timeout: 5s
       retries: 3
       start_period: 15s
+
+  # Optional refresh stores. Start one with COMPOSE_PROFILES or --profile
+  # set to the same name as LIGHTDASH_TOOLS_OAUTH_STORE. Ports stay on the
+  # Compose network. `up` with no profile does not start these.
+  postgres:
+    profiles: [postgres]
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: oauth
+      POSTGRES_PASSWORD: ${OAUTH_STORE_PASSWORD:-oauth}
+      POSTGRES_DB: oauth
+    healthcheck:
+      test: [CMD-SHELL, pg_isready -h 127.0.0.1 -U oauth -d oauth]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  redis:
+    profiles: [redis]
+    image: redis:7-alpine
+    healthcheck:
+      test: [CMD, redis-cli, ping]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  firestore:
+    profiles: [firestore]
+    image: gcr.io/google.com/cloudsdktool/google-cloud-cli:emulators
+    command: [gcloud, emulators, firestore, start, --host-port=0.0.0.0:8080]
+    healthcheck:
+      test: [CMD-SHELL, bash -c 'echo > /dev/tcp/127.0.0.1/8080']
+      interval: 5s
+      timeout: 3s
+      retries: 20
+      start_period: 20s

@@ -32,8 +32,15 @@ import {
   ENV_LIGHTDASH_TOOLS_MCP_SHARED_KEY,
   ENV_LIGHTDASH_TOOLS_MCP_TOKEN_VALIDATION_CACHE_TTL_MS,
   ENV_LIGHTDASH_TOOLS_MCP_VALIDATE_TOKEN,
+  ENV_LIGHTDASH_TOOLS_MCP_MAX_SESSION_SECONDS,
   ENV_LIGHTDASH_TOOLS_OAUTH_CLIENT_ID,
   ENV_LIGHTDASH_TOOLS_OAUTH_CLIENT_SECRET,
+  ENV_LIGHTDASH_TOOLS_OAUTH_STORE,
+  ENV_LIGHTDASH_TOOLS_OAUTH_STORE_FIRESTORE_COLLECTION,
+  ENV_LIGHTDASH_TOOLS_OAUTH_STORE_FIRESTORE_PROJECT,
+  ENV_LIGHTDASH_TOOLS_OAUTH_STORE_KEY,
+  ENV_LIGHTDASH_TOOLS_OAUTH_STORE_POSTGRES_URL,
+  ENV_LIGHTDASH_TOOLS_OAUTH_STORE_REDIS_URL,
   ENV_MCP_ALLOWED_ORIGINS,
   ENV_MCP_API_KEY,
   ENV_MCP_AUTH_ENABLED,
@@ -44,6 +51,7 @@ import {
   OAUTH_CALLBACK_PATH,
 } from './env.js';
 import { normalizeLightdashUrl, normalizePublicUrl, isLocalHttpOrigin } from './normalize-url.js';
+import { decodeStoreKey } from './oauth-store-key.js';
 import { assertObsoleteEnvRejected } from './obsolete-env.js';
 import { resolvePromptContextPolicy, type PromptContextPolicy } from './prompt-context-policy.js';
 import { requirePublicUrl } from './public-url.js';
@@ -180,6 +188,25 @@ function inferAuthMode(params: {
   return MCP_AUTH_MODE_NONE;
 }
 
+type OAuthRefreshStoreKind = 'firestore' | 'postgres' | 'redis';
+
+/** Fields the refresh grant reads. The store connection lives on `OAuthRefreshConfig`. */
+export interface OAuthRefreshPolicy {
+  /** Base64 store key. Decode with `decodeStoreKey` at use. */
+  key: SecretString;
+  maxSessionSeconds: number;
+}
+
+/** Opt-in refresh persistence (ADR-0037). Absent when `LIGHTDASH_TOOLS_OAUTH_STORE` is unset. */
+export type OAuthRefreshConfig =
+  | (OAuthRefreshPolicy & {
+      kind: 'firestore';
+      firestoreProjectId: string;
+      firestoreCollection: string;
+    })
+  | (OAuthRefreshPolicy & { kind: 'postgres'; postgresUrl: SecretString })
+  | (OAuthRefreshPolicy & { kind: 'redis'; redisUrl: SecretString });
+
 export interface McpHttpConfig {
   lightdashUrl: string;
   proxyAuthorization?: SecretString;
@@ -199,6 +226,8 @@ export interface McpHttpConfig {
   oauthClientId?: string;
   /** Server-held Lightdash OAuth application client secret (broker mode). */
   oauthClientSecret?: SecretString;
+  /** Set only when optional refresh storage is enabled. */
+  oauthRefresh?: OAuthRefreshConfig;
   allowedOrigins: string[];
   maxBodyBytes: number;
   requiredScopes: string[];
@@ -389,6 +418,95 @@ function resolveOAuthCredentials(
   };
 }
 
+function isOAuthRefreshStoreKind(value: string): value is OAuthRefreshStoreKind {
+  return value === 'postgres' || value === 'redis' || value === 'firestore';
+}
+
+function requireRefreshEnv(name: string, env: NodeJS.ProcessEnv): string {
+  const value = readEnv(name, env);
+  if (!value) {
+    throw new Error(`${name} is required when ${ENV_LIGHTDASH_TOOLS_OAUTH_STORE} is set`);
+  }
+  return value;
+}
+
+function resolveOAuthRefresh(
+  env: NodeJS.ProcessEnv,
+  authMode: McpAuthMode,
+): OAuthRefreshConfig | undefined {
+  const kindRaw = readEnv(ENV_LIGHTDASH_TOOLS_OAUTH_STORE, env);
+  if (kindRaw === undefined) return undefined;
+
+  if (authMode !== MCP_AUTH_MODE_LIGHTDASH_OAUTH) {
+    throw new Error(`${ENV_LIGHTDASH_TOOLS_OAUTH_STORE} requires hosted OAuth credentials`);
+  }
+  if (!isOAuthRefreshStoreKind(kindRaw)) {
+    throw new Error(`${ENV_LIGHTDASH_TOOLS_OAUTH_STORE} must be postgres, redis, or firestore`);
+  }
+
+  const keyRaw = requireRefreshEnv(ENV_LIGHTDASH_TOOLS_OAUTH_STORE_KEY, env);
+  try {
+    decodeStoreKey(keyRaw);
+  } catch {
+    throw new Error(`${ENV_LIGHTDASH_TOOLS_OAUTH_STORE_KEY} must be a base64-encoded 32-byte key`);
+  }
+
+  const maxRaw = requireRefreshEnv(ENV_LIGHTDASH_TOOLS_MCP_MAX_SESSION_SECONDS, env);
+  const maxSessionSeconds = parsePositiveIntegerEnv(
+    ENV_LIGHTDASH_TOOLS_MCP_MAX_SESSION_SECONDS,
+    maxRaw,
+  );
+  if (
+    !Number.isSafeInteger(maxSessionSeconds) ||
+    maxSessionSeconds < 1 ||
+    maxSessionSeconds > 3_153_600_000
+  ) {
+    throw new Error(`${ENV_LIGHTDASH_TOOLS_MCP_MAX_SESSION_SECONDS} must be a positive integer`);
+  }
+
+  return refreshConfigForKind(kindRaw, { key: new SecretString(keyRaw), maxSessionSeconds }, env);
+}
+
+function refreshConfigForKind(
+  kind: OAuthRefreshStoreKind,
+  policy: OAuthRefreshPolicy,
+  env: NodeJS.ProcessEnv,
+): OAuthRefreshConfig {
+  switch (kind) {
+    case 'postgres':
+      return {
+        ...policy,
+        kind,
+        postgresUrl: new SecretString(
+          requireRefreshEnv(ENV_LIGHTDASH_TOOLS_OAUTH_STORE_POSTGRES_URL, env),
+        ),
+      };
+    case 'redis':
+      return {
+        ...policy,
+        kind,
+        redisUrl: new SecretString(
+          requireRefreshEnv(ENV_LIGHTDASH_TOOLS_OAUTH_STORE_REDIS_URL, env),
+        ),
+      };
+    case 'firestore':
+      return {
+        ...policy,
+        kind,
+        firestoreProjectId: requireRefreshEnv(
+          ENV_LIGHTDASH_TOOLS_OAUTH_STORE_FIRESTORE_PROJECT,
+          env,
+        ),
+        firestoreCollection:
+          readEnv(ENV_LIGHTDASH_TOOLS_OAUTH_STORE_FIRESTORE_COLLECTION, env) ?? 'oauth_refresh',
+      };
+    default: {
+      const unreachable: never = kind;
+      return unreachable;
+    }
+  }
+}
+
 /**
  * Load Streamable HTTP MCP config from env.
  * When `options.promptContextPolicy` is set (CLI path), that value wins and
@@ -474,6 +592,7 @@ export function loadMcpHttpConfig(
     authMode,
     sharedKey: sharedKeyRaw ? new SecretString(sharedKeyRaw) : undefined,
     ...resolveOAuthCredentials(authMode, oauthClientId, oauthClientSecretRaw),
+    oauthRefresh: resolveOAuthRefresh(env, authMode),
     allowedOrigins,
     maxBodyBytes: readNumberEnv(
       env,

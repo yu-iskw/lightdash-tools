@@ -56,5 +56,6 @@ Vocabulary: living product term is **profile**. The MCP protocol uses Host / Cli
 33. [MCP ai-agent-ops create preview-token confirmation for non-elicitation hosts](0034-mcp-ai-agent-ops-create-preview-token-confirmation-for-non-elicitation-hosts.md)
 34. [MCP ai-agent-ops agent knowledge document CRUD](0035-mcp-ai-agent-ops-agent-knowledge-document-crud.md)
 35. [MCP content-developer rename instruction](0036-mcp-content-developer-rename-instruction.md)
+36. [MCP OAuth optional refresh with pluggable server-side store](0037-mcp-oauth-optional-refresh-with-pluggable-store.md)
 
 Number **16** is unused in the binding set (former pluggable Redis/ephemeral store; superseded by 0019).

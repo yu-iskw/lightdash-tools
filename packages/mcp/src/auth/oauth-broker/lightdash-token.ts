@@ -31,24 +31,80 @@ function parseLightdashTokenResponse(body: unknown): LightdashTokenResponse {
   };
 }
 
+export class LightdashTokenRequestError extends Error {
+  readonly status: number;
+
+  constructor(status: number, message: string) {
+    super(message);
+    this.name = 'LightdashTokenRequestError';
+    this.status = status;
+  }
+}
+
+const LIGHTDASH_TOKEN_TIMEOUT_MS = 30_000;
+const OAUTH_ERROR_CODE_RE = /^[A-Za-z0-9_-]{1,64}$/;
+
+/** True when the refresh should be retried and the stored handle kept. */
+export function isRetryableLightdashTokenError(error: unknown): boolean {
+  if (error instanceof LightdashTokenRequestError) {
+    return error.status >= 500 || error.status === 429;
+  }
+  // `fetch` reports a network failure as TypeError and a timeout as TimeoutError/AbortError.
+  return (
+    error instanceof TypeError ||
+    (error instanceof Error && (error.name === 'TimeoutError' || error.name === 'AbortError'))
+  );
+}
+
 /** Exchanges an authorization code at Lightdash using the server-held confidential client. */
 export async function exchangeLightdashAuthorizationCode(
   config: McpHttpConfig,
   code: string,
 ): Promise<LightdashTokenResponse> {
-  if (!config.oauthClientId || !config.oauthClientSecret) {
-    throw new Error('OAuth client credentials are required for token exchange');
-  }
-
-  const tokenUrl = `${config.lightdashUrl}${LIGHTDASH_OAUTH_TOKEN_ENDPOINT}`;
+  const credentials = requireClientCredentials(config);
   const body = new URLSearchParams({
     grant_type: 'authorization_code',
     code,
     redirect_uri: getOAuthCallbackUrl(config),
-    client_id: config.oauthClientId,
-    client_secret: config.oauthClientSecret.expose(),
+    client_id: credentials.clientId,
+    client_secret: credentials.clientSecret,
   });
+  return postLightdashToken(config, body);
+}
 
+/** Exchanges a Lightdash refresh token. The refresh token rotates on success. */
+export async function refreshLightdashAccessToken(
+  config: McpHttpConfig,
+  refreshToken: string,
+): Promise<LightdashTokenResponse> {
+  const credentials = requireClientCredentials(config);
+  const body = new URLSearchParams({
+    grant_type: 'refresh_token',
+    refresh_token: refreshToken,
+    client_id: credentials.clientId,
+    client_secret: credentials.clientSecret,
+  });
+  return postLightdashToken(config, body);
+}
+
+function requireClientCredentials(config: McpHttpConfig): {
+  clientId: string;
+  clientSecret: string;
+} {
+  if (!config.oauthClientId || !config.oauthClientSecret) {
+    throw new Error('OAuth client credentials are required for token exchange');
+  }
+  return {
+    clientId: config.oauthClientId,
+    clientSecret: config.oauthClientSecret.expose(),
+  };
+}
+
+async function postLightdashToken(
+  config: McpHttpConfig,
+  body: URLSearchParams,
+): Promise<LightdashTokenResponse> {
+  const tokenUrl = `${config.lightdashUrl}${LIGHTDASH_OAUTH_TOKEN_ENDPOINT}`;
   const headers: Record<string, string> = {
     'Content-Type': 'application/x-www-form-urlencoded',
     Accept: 'application/json',
@@ -61,14 +117,37 @@ export async function exchangeLightdashAuthorizationCode(
     method: 'POST',
     headers,
     body,
+    signal: AbortSignal.timeout(LIGHTDASH_TOKEN_TIMEOUT_MS),
   });
 
   if (!response.ok) {
     const text = await response.text().catch(() => '');
-    throw new Error(`Lightdash token exchange failed (${response.status}): ${text.slice(0, 200)}`);
+    const code = readOAuthErrorCode(text);
+    throw new LightdashTokenRequestError(
+      response.status,
+      code
+        ? `Lightdash token exchange failed (${response.status}: ${code})`
+        : `Lightdash token exchange failed (${response.status})`,
+    );
   }
 
-  return parseLightdashTokenResponse(await response.json());
+  try {
+    return parseLightdashTokenResponse(await response.json());
+  } catch {
+    throw new LightdashTokenRequestError(502, 'Lightdash token response was not a token');
+  }
+}
+
+function readOAuthErrorCode(body: string): string | undefined {
+  try {
+    const parsed = JSON.parse(body) as { error?: unknown };
+    if (typeof parsed.error === 'string' && OAUTH_ERROR_CODE_RE.test(parsed.error)) {
+      return parsed.error;
+    }
+  } catch {
+    // Non-JSON upstream error body; omit raw text from error logs.
+  }
+  return undefined;
 }
 
 /**
