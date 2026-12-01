@@ -94,8 +94,8 @@ importers:
         specifier: ^15.0.0
         version: 15.0.0
       yaml:
-        specifier: ^2.9.0
-        version: 2.9.0
+        specifier: ^2.9.1
+        version: 2.9.1
     devDependencies:
       '@types/node':
         specifier: ^25.9.3
@@ -120,8 +120,8 @@ importers:
   packages/common:
     dependencies:
       yaml:
-        specifier: ^2.9.0
-        version: 2.9.0
+        specifier: ^2.9.1
+        version: 2.9.1
       zod:
         specifier: 4.6.7
         version: 4.6.7
@@ -155,7 +155,7 @@ importers:
         version: 15.0.0
       ioredis:
         specifier: ^6.1.0
-        version: 6.1.0
+        version: 6.1.0(supports-color@10.2.2)
       pg:
         specifier: ^8.23.1
         version: 8.23.1
@@ -3872,7 +3872,7 @@ snapshots:
 
   inherits@2.0.4: {}
 
-  ioredis@6.1.0:
+  ioredis@6.1.0(supports-color@10.2.2):
     dependencies:
       '@ioredis/commands': 2.4.0
       debug: 4.4.3(supports-color@10.2.2)
