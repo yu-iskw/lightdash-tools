@@ -11,10 +11,10 @@ import { McpAccessTokenExpiredError, mintMcpAccessToken } from './mcp-access-tok
 import { decryptRefreshToken, encryptRefreshToken, RefreshCryptoError } from './refresh-crypto.js';
 import { ignoreRefreshStoreError, RefreshStoreError, sessionEndMs } from './refresh-store.js';
 
+import type { McpHttpConfig, OAuthRefreshPolicy } from '../../config/load-mcp-config.js';
 import type { IssuedAuthorizationCode } from './pending-store.js';
 import type { RefreshCipherContext } from './refresh-crypto.js';
 import type { ConsumeResult, RefreshStore, RefreshStoreRecord } from './refresh-store.js';
-import type { McpHttpConfig, OAuthRefreshPolicy } from '../../config/load-mcp-config.js';
 
 const REFRESH_PREFIX = 'ldmcpr1';
 
