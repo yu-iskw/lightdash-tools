@@ -73,6 +73,14 @@ Unset, the broker does not store refresh tokens. MCP clients sign in again when 
 
 To keep a session across that expiry, set a store. The Lightdash OAuth client must include the `refresh_token` grant. The broker then returns an `ldmcpr1.*` refresh token. The resource server does not change: an expired access token is still HTTP 401, and the client refreshes at `/oauth/token`.
 
+One family, one rotation:
+
+![MCP refresh token states](mcp-oauth-refresh-states.svg)
+
+Blue is a usable session, including after the access token expires. Yellow means the absolute session cap has passed and the handle is still stored. Purple is a refresh in flight. Teal is the one new handle after Lightdash rotates. Pink means stop: the handle was deleted, or the family was revoked.
+
+A store outage or a wrong `resource` leaves the client signed in, so those steps are not separate arrows. Presenting the same handle again, or refreshing after the session cap, revokes the family. A stored row that does not authenticate is deleted and does not revoke anyone else's family. A crash, an upstream rejection, or a failed store of the rotated token deletes the held handle and requires a new sign-in. Lightdash being down releases the handle.
+
 ```bash
 export LIGHTDASH_TOOLS_OAUTH_STORE="firestore" # postgres | redis | firestore
 export LIGHTDASH_TOOLS_OAUTH_STORE_KEY="$(openssl rand -base64 32)"
