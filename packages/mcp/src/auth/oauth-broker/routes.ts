@@ -748,8 +748,9 @@ export function isOAuthBrokerPath(path: string): boolean {
 
 /**
  * Creates the OAuth broker request handler for co-located AS façade routes.
- * Pending authorization/code state is process-local, so `/oauth/*` still needs
- * sticky routing or one replica. Issued MCP access tokens are self-contained.
+ * Pending authorization and authorization-code state is process-local, so `/oauth/*`
+ * still needs sticky routing or one replica. Client registrations follow the OAuth
+ * store when it is on. Issued MCP access tokens are self-contained.
  */
 export function createOAuthBroker(
   config: McpHttpConfig,

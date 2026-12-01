@@ -15,7 +15,7 @@ Supersedes the refresh-storage parts of [19. MCP stateless protocol core without
 - Refresh needs server-side state to detect reuse. A sealed refresh token inside the `ldmcp1.*` bearer cannot detect a replayed token.
 - The resource server only decrypts `ldmcp1.*` and does not read a store. The MCP access token's `exp` is the upstream access-token lifetime (default 1 hour). Continuity therefore needs a broker-issued refresh token that the MCP client presents to `/oauth/token`.
 - Multi-cloud operators need to choose their own storage backend.
-- ADR-0019 keeps the `/oauth/*` handshake in-memory, so sticky routing still applies.
+- ADR-0019 keeps pending authorizations and authorization codes in memory, so sticky routing still applies to the authorize-to-token dance. Dynamic client registrations follow this store when it is on.
 
 ## Decision
 
@@ -31,11 +31,12 @@ Supersedes the refresh-storage parts of [19. MCP stateless protocol core without
    - Absolute lifetime exceeded: revoke the family, return `invalid_grant`.
    - Store or Lightdash unavailable before the upstream refresh is accepted: return `temporarily_unavailable` and keep the record (`release` undoes a consume that did not finish).
    - Process crash after consume and before the rotated token is stored: the Lightdash refresh token may already have rotated. The user signs in again. This window is accepted.
-8. **Replicas.** Refresh works across replicas through the store. The `/oauth/*` handshake stays in-memory and sticky, as in ADR-0019. Profile MCP requests stay stateless.
+8. **Replicas.** Refresh works across replicas through the store. Pending authorizations and authorization codes stay in-memory and sticky, as in ADR-0019. Profile MCP requests stay stateless.
+9. **Dynamic client registrations.** When the store is on, `/oauth/register` writes the client id, redirect set, and `createdAt` through to that store. A later process reads the row back on a memory miss. Each row uses AES-256-GCM with the store key and a distinct AAD prefix, `lightdash-tools:oauth-client:v1`, binding the client id and the redirect set. Redirect URIs are not secret; the tag stops a store writer from swapping them. A miss, an expired row, or a failed tag is `invalid_client`, and a bad row is deleted. The lifetime is 24 hours, matching the in-memory client map. Keys use a prefix, table, or collection that cannot be read as a refresh handle. When the store is unset, clients stay process-local and a restart still returns `invalid_client`.
 
 ## Consequences
 
-- Positive: users stay signed in across access-token expiry, bounded by the operator's absolute lifetime. Reuse and revocation work. Backends are operator-chosen.
+- Positive: users stay signed in across access-token expiry, bounded by the operator's absolute lifetime. Reuse and revocation work. Backends are operator-chosen. A process restart keeps a dynamic client the MCP client already registered, for 24 hours, when the store is on.
 - Negative: adds a secret, three adapters plus an interface, a conformance suite, and a migration path. Long-lived upstream credentials now live in the store, so a store compromise exposes encrypted refresh tokens for every user.
 
 ## Open questions

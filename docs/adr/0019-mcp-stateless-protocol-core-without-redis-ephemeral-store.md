@@ -4,7 +4,7 @@ Date: 2026-08-03
 
 ## Status
 
-Accepted. Refresh-storage parts superseded by [37. MCP OAuth optional refresh with pluggable server-side store](0037-mcp-oauth-optional-refresh-with-pluggable-store.md).
+Accepted. Refresh-storage parts superseded by [37. MCP OAuth optional refresh with pluggable server-side store](0037-mcp-oauth-optional-refresh-with-pluggable-store.md). Client registration records are superseded by that ADR when the OAuth store is on. Pending authorizations and authorization codes stay in memory.
 
 Supersedes former ADR-0016 (pluggable Redis/memory ephemeral store) — Redis is **not** current law.
 
