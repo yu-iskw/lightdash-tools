@@ -7,8 +7,8 @@ import { formatPromptProjectUuidLine } from '../../../tools/lib/schema-fields.js
 
 import { CONTENT_READER_DEFAULT_INVARIANT_IDS } from './invariants.js';
 
-import type { ContentReaderPlaybookTopic } from './resources/playbooks.js';
 import type { PromptContextSpec } from '../../lib/prompt-context.js';
+import type { ContentReaderPlaybookTopic } from './resources/playbooks.js';
 
 export const TOPIC_DISCOVER = 'discover' as const satisfies ContentReaderPlaybookTopic;
 

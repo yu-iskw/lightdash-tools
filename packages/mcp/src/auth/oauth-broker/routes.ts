@@ -32,9 +32,9 @@ import {
 } from './refresh-grant.js';
 import { ignoreRefreshStoreError } from './refresh-store.js';
 
+import type { McpHttpConfig } from '../../config/load-mcp-config.js';
 import type { IssuedAuthorizationCode, OAuthBrokerStore } from './pending-store.js';
 import type { RefreshStore } from './refresh-store.js';
-import type { McpHttpConfig } from '../../config/load-mcp-config.js';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 
 /** Schemes that must never be used as OAuth redirect targets. */
@@ -414,7 +414,7 @@ async function handleCallback(
     // The downstream credential remains server-side. The later MCP token endpoint
     // wraps it in an authenticated-encrypted, resource-bound broker token.
     // A Lightdash refresh token is carried only until that exchange when refresh
-    // storage is enabled (ADR-0036). It is never placed on the client redirect.
+    // storage is enabled (ADR-0037). It is never placed on the client redirect.
     const issued = await store.issueCode(pending, {
       accessToken: tokens.access_token,
       expiresIn: tokens.expires_in,

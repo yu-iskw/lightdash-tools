@@ -4,8 +4,8 @@
 
 import { IRRECOVERABLE_TOOL_DENYLIST } from '@lightdash-tools/common';
 
-import type { ToolModule } from './types.js';
 import type { McpContextProvider } from '../server/request-context.js';
+import type { ToolModule } from './types.js';
 import type { McpServer } from '@modelcontextprotocol/server';
 
 export type { ToolModule } from './types.js';

@@ -1,4 +1,4 @@
-# 36. MCP OAuth optional refresh with pluggable server-side store
+# 37. MCP OAuth optional refresh with pluggable server-side store
 
 Date: 2026-12-01
 

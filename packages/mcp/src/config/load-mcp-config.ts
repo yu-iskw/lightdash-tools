@@ -197,7 +197,7 @@ export interface OAuthRefreshPolicy {
   maxSessionSeconds: number;
 }
 
-/** Opt-in refresh persistence (ADR-0036). Absent when `LIGHTDASH_TOOLS_OAUTH_STORE` is unset. */
+/** Opt-in refresh persistence (ADR-0037). Absent when `LIGHTDASH_TOOLS_OAUTH_STORE` is unset. */
 export type OAuthRefreshConfig =
   | (OAuthRefreshPolicy & {
       kind: 'firestore';

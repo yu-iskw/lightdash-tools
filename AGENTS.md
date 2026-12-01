@@ -6,9 +6,21 @@ This repository is a production-ready TypeScript monorepo template.
 It uses pnpm workspaces, Node.js (see `.node-version`), Trunk, Vitest, and GitHub Actions.
 Use this file as the shared quick reference for Cursor, Claude Code, Codex, and Gemini CLI.
 
+## When documentation and code disagree
+
+When a repository's documentation and its existing code disagree, follow the conventions used in the existing code, and in your final reply point out each inconsistency you found between the documentation and the code.
+
+"Documentation" includes this file, `CLAUDE.md`, editor rules, READMEs, `docs/`, ADRs, RFCs, and code comments. Treat what they say about the code as claims to check against the code, not as facts.
+
+- **Documented target state wins only when it is explicit.** Follow the documentation instead of the code only when the documentation says the code is legacy or a migration is in progress. For example: a "migration in progress", "legacy", or "deprecated" marker, `@deprecated` on the code you would copy, or an ADR/RFC with status _Accepted_ that is not superseded and is newer than the code it replaces. Ignore ADRs/RFCs that are _Proposed_, _Rejected_, _Deprecated_, or _Superseded_. Follow the superseding one.
+- **When you can't tell which is current,** compare recency (`git log -1 --format=%cs -- <doc>` vs the code paths). Prefer the newer source, and say that you did. If the choice changes behavior and is still unclear, ask before proceeding.
+- **Scope.** Apply the convention you choose to the code you are writing or changing. Don't rewrite working code, and don't edit documentation just to make the two agree, unless the task asks for it.
+- **Process and safety rules still apply.** Commands to run, quality gates, review/merge rules, and security constraints in this file are not descriptions of the code. Follow them.
+- **Report.** In your final reply (and in the PR description, if you open one), list each inconsistency: the document and section, what the code actually does, which one you followed, and why.
+
 ## Self-Documentation Protocol
 
-**Every AI agent working in this repository MUST update `AGENTS.md` and/or `CLAUDE.md` at the end of any task where something non-obvious was learned.** This creates shared memory that improves every future session.
+**Every AI agent working in this repository MUST update `AGENTS.md` at the end of any task where something non-obvious was learned.** Claude Code-specific notes go in `CLAUDE.md` under `## Claude Code` → **Recent Learnings** (see the shim import). This creates shared memory that improves every future session.
 
 ### When to update
 
@@ -22,16 +34,16 @@ Update whenever you discover any of the following during a task:
 
 ### What to update
 
-| Learning type                                        | File to update | Section              |
-| :--------------------------------------------------- | :------------- | :------------------- |
-| Environment/tool/pattern issues affecting all agents | `AGENTS.md`    | **Common Gotchas**   |
-| Claude Code-specific observations                    | `CLAUDE.md`    | **Recent Learnings** |
-| Broadly applicable to all agents and tools           | Both files     | Both sections        |
+| Learning type                                        | File to update | Section                                       |
+| :--------------------------------------------------- | :------------- | :-------------------------------------------- |
+| Environment/tool/pattern issues affecting all agents | `AGENTS.md`    | **Common Gotchas**                            |
+| Broadly applicable to all agents and tools           | `AGENTS.md`    | **Common Gotchas**                            |
+| Claude Code-specific observations                    | `CLAUDE.md`    | **Recent Learnings** (under `## Claude Code`) |
 
 ### Format rules
 
 - `AGENTS.md` → Common Gotchas: concise bullet (`- **Topic:** explanation in 1–3 sentences.`). Keep the section ≤30 lines — replace an obsolete bullet rather than append forever. Profile/ADR depth belongs in `docs/adr` and `docs/profiles`, not here.
-- `CLAUDE.md` → Recent Learnings: dated entry (`- [YYYY-MM-DD]: explanation in 1–3 sentences.`)
+- `CLAUDE.md` → Recent Learnings only: dated entry (`- [YYYY-MM-DD]: explanation in 1–3 sentences.`) under `## Claude Code`. Do not grow the shim with shared guidance; add that here instead.
 - Commit doc updates together with the fix, or in a separate `docs:` commit.
 
 ## Setup Commands
@@ -131,40 +143,52 @@ We maintain a clear hierarchy for documenting decisions:
 
 ## Key Skills
 
-| Skill                     | Purpose                                                       |
-| :------------------------ | :------------------------------------------------------------ |
-| `manage-adr`              | Manage ADRs in `docs/adr` (`adr-tools` required).             |
-| `manage-changelog`        | Manage changelog workflows with Changie (`changie` required). |
-| `build-and-fix`           | Build the repo and resolve build/type errors quickly.         |
-| `lint-and-fix`            | Run linting/formatting checks and fix violations.             |
-| `fix-issue`               | Handle a GitHub issue end-to-end.                             |
-| `setup-dev-env`           | Prepare local Node.js, pnpm, and Trunk tooling.               |
-| `test-and-fix`            | Run tests and fix regressions or failing cases.               |
-| `manage-package-versions` | Consistently manage package versions across the monorepo.     |
-| `problem-solving`         | Run structured issue analysis and reporting.                  |
+| Skill                          | Purpose                                                                        |
+| :----------------------------- | :----------------------------------------------------------------------------- |
+| `manage-adr`                   | Manage ADRs in `docs/adr` (`adr-tools` required).                              |
+| `manage-changelog`             | Manage changelog workflows with Changie (`changie` required).                  |
+| `build-and-fix`                | Build the repo and resolve build/type errors quickly.                          |
+| `clean-project`                | Hard-reset the dev environment (node_modules, lockfiles, etc.).                |
+| `develop-mcp-server-ts`        | Standardized workflow for building MCP server TypeScript packages.             |
+| `fix-issue`                    | Handle a GitHub issue end-to-end.                                              |
+| `gen-mcp-tool`                 | Scaffold a new Lightdash MCP tool.                                             |
+| `generate-openapi-types`       | Generate or refresh TypeScript types from OpenAPI.                             |
+| `improve-claude-config`        | Self-improvement for Claude Code configuration in this repo.                   |
+| `initialize-project`           | Initialize a new project from the template (rename packages, update metadata). |
+| `lightdash-api-discovery`      | Discover and understand Lightdash API surfaces.                                |
+| `lint-and-fix`                 | Run linting/formatting checks and fix violations.                              |
+| `manage-package-versions`      | Consistently manage package versions across the monorepo.                      |
+| `node-upgrade`                 | Safely upgrade Node.js dependencies in pnpm workspaces.                        |
+| `security-vulnerability-audit` | Audit security vulnerabilities using Trunk (Trivy and OSV-scanner).            |
+| `setup-dev-env`                | Prepare local Node.js, pnpm, and Trunk tooling.                                |
+| `sync-openapi-types`           | Regenerate the Lightdash OpenAPI types pin and generated output.               |
+| `test-and-fix`                 | Run tests and fix regressions or failing cases.                                |
+| `problem-solving`              | Run structured issue analysis and reporting (global skill).                    |
 
-Additional specialized skills are documented in `CLAUDE.md`.
+Additional skills may live under `.claude/skills/`; prefer the table above for repo-local workflows.
 
 ## Common Gotchas
 
 - Use `pnpm` only (not npm/yarn). Enable Corepack if `pnpm` is missing.
 - Corepack: if you invoke commands via `corepack pnpm ...`, run `corepack enable` before repo scripts that shell out to nested `pnpm` (for example `pnpm build`), or those nested calls fail with `pnpm: not found`.
 - Trunk: `@trunkio/launcher` + `pnpm trunk:install`; restricted network → `pnpm lint:eslint` / `format:eslint` / `format:prettier`.
-- pnpm v11: `overrides` live in `pnpm-workspace.yaml`; keep lockfile committed; `packageManager` is `pnpm@11.5.3`. Use exact pins (or `~`) for security bumps — `>=x.y.z` can pull the next major. `pnpm audit --fix` can rewrite an importer specifier and break `--frozen-lockfile`; that install is the gate, not a custom lockfile parser.
+- pnpm v11: `overrides` live in `pnpm-workspace.yaml`; keep lockfile committed; `packageManager` is `pnpm@11.5.3`. Use exact pins (or `~`) for security bumps — `>=x.y.z` can pull the next major and will not lift an already-locked older release that still satisfies the floor. `pnpm audit --fix` can rewrite an importer specifier and break `--frozen-lockfile`; that install is the gate, not a custom lockfile parser.
 - Build before ESLint (`dist/` resolves); prefer root `pnpm exec vitest run <files>` over per-package `test:fast`.
 - Changie: `kindFormat: '### {{.Kind}}'`; fragments use kind keys (`feat`/`fix`), not Keep-a-Changelog labels. After `changie merge`, Trunk/Prettier reformats CHANGELOG.md (`*` → `-`, blank lines).
 - `pnpm -r version` needs a clean tree — bump `packages/*/package.json` versions directly if dirty.
 - Agent surface: MCP profiles own mounts via `tools: ToolModule[]` imports (ADR-0022); irrecoverable tool ids stay on `IRRECOVERABLE_TOOL_DENYLIST` (ADR-0004). AI-agent tools colocate by client resource (`agents.ts` inventory+preferences+create/update, `documents.ts` knowledge CRUD, `router.ts` AI Router, `threads.ts` read+write, `evaluations.ts`) — do not add `chat.ts`/`preferences.ts`. **ai-agent-ops:** `create_project_agent` dual-gate — form elicitation when capable, else `preview_create_agent`→`confirm_create_agent`→create with `createConfirmToken` (ADR-0034); knowledge docs via `create_agent_document` (inline JSON, 20KB, agent-scoped route, ADR-0035); secure defaults shared with CLI/agentops; tags are dbt/Lightdash explore tags (not explore names) — verify with `get_explore_access_summary`; agent delete stays CLI. Conversation writes and AI Router pass `retry: { maxRetries: 0 }` as HttpClient's 4th argument. **ai-agent-chat:** named/hint → preferences → `route_agent` → single-agent or ask user; `create_agent_thread` requires `prompt`; first turn create→generate, follow-ups message→generate (ADR-0030).
+- MCP SDK: `@modelcontextprotocol/node` 2.1.2 drops the `hono` peer and requires `@modelcontextprotocol/server` `^2.4.0`. The axios version that installs is the `pnpm-workspace.yaml` override.
 - MCP: `registerToolSafe()` only; CLI: `wrapAction()`; serving profile via `bindServerProfile` + profile `tools` array.
 - MCP progress (SDK v2): emit via `ctx.mcpReq.notify` when `mcpReq._meta.progressToken` is set — there is no top-level `sendNotification` on `ServerContext` (ADR-0023).
 - Guardrails return `_lightdashBlocked`; upstream failures are coded `UPSTREAM_*` / `RATE_LIMITED`, not blocked markers.
 - Env: `LIGHTDASH_TOOLS_*`; shared allowlist `LIGHTDASH_TOOLS_ALLOWED_PROJECT_UUIDS`; obsolete allowlist names fail closed. MCP HTTP listen: `LIGHTDASH_TOOLS_MCP_HTTP_PORT`, else platform `PORT` (Cloud Run), else `3100`. Launch via `npx`/`pnpm dlx`/`lightdash-mcp` — not `pnpm exec @lightdash-tools/mcp`.
 - Stdio: `lightdash-mcp stdio --profile <id>` only — no default; `http` mounts all profiles unless `LIGHTDASH_TOOLS_MCP_PROFILES` is set (comma-separated ids; unset = all). Prompt context default `compact`; override with `LIGHTDASH_TOOLS_MCP_PROMPT_CONTEXT` / `--prompt-context` (`compatible`|`embedded`; ADR-0025).
 - Audit: `initAuditLog()` once at startup; unset `LIGHTDASH_TOOLS_AUDIT_LOG` → JSON audit on stderr (Cloud Run).
-- Stateless MCP HTTP (ADR-0019): no SessionStore; obsolete `LIGHTDASH_TOOLS_MCP_STORE` / `LIGHTDASH_TOOLS_MCP_REDIS_URL` fail closed. Optional OAuth refresh (ADR-0036) is a separate store (`LIGHTDASH_TOOLS_OAUTH_STORE`) and issues `ldmcpr1` handles; the resource server stays stateless. The `/oauth/*` handshake stays in-memory (sticky). Local Compose selects that store with a profile of the same name (`COMPOSE_PROFILES`); `docker-compose.dev.yml` injects the in-network URL (`localhost` does not reach a sibling container).
+- Stateless MCP HTTP (ADR-0019): no SessionStore; obsolete `LIGHTDASH_TOOLS_MCP_STORE` / `LIGHTDASH_TOOLS_MCP_REDIS_URL` fail closed. Optional OAuth refresh (ADR-0037) is a separate store (`LIGHTDASH_TOOLS_OAUTH_STORE`) and issues `ldmcpr1` handles; the resource server stays stateless. The `/oauth/*` handshake stays in-memory (sticky). Local Compose selects that store with a profile of the same name (`COMPOSE_PROFILES`); `docker-compose.dev.yml` injects the in-network URL (`localhost` does not reach a sibling container).
 - Content-developer: do not edit proposed body after preview (hash mismatch ≠ TTL); see ADR-0014/0019. Table-calc `fieldId`s must come from `get_chart_as_code` — preview/confirm do not prove they exist. Prefer cloned `generationType: periodOverPeriod` metrics over inventing PoP; do not set `verified` / `preserveVerification` unless the user asks.
+- **Content-developer rename (ADR-0036).** `preview_rename` mints an HMAC `previewToken` of kind `rename`, and a field rename's `to` must come from the `list_rename_fields` dropdown. A project field rename needs `model` plus full ids prefixed by that explore (`orders_status`). `rename_project` posts the short names to `POST /rename`, returns `PREVIEW_STALE` when a fresh preview changes the uuid lists, and otherwise returns `jobId` without polling. `from` and `to` are `[a-z0-9_]+` because chart rename compiles `from` as a regex. Run `lightdash download` after a rename when as-code content lives in git.
 - content-reader: prefer `list_verified_content` (GET `…/content-verification`) for trusted seeds; `search_content` has no `verifiedOnly` filter. Dashboard `sql_chart` tiles run via `run_dashboard_tile` (ADR-0028); standalone `run_chart` SQL stays off; `dateZoom` is ignored on SQL tiles. Authored SQL reveal is opt-in `includeArtifacts=["sql"]` as a separate MCP resource (ADR-0032); run/poll default `['data']` keeps rows out of the summary envelope.
-- OpenAPI lists are wrapped (`results.data.<key>`); bump `config/lightdash-openapi-ref.txt` (40-char commit SHA for releases) before `generate:types` — never hand-edit generated types.
+- OpenAPI lists are wrapped (`results.data.<key>`); bump `config/lightdash-openapi-ref.txt` (40-char commit SHA for releases) before `generate:types` — never hand-edit generated types. Hand-written `ContentType` unions (client search params, MCP Zod enums, CLI `--type`) are not checked by `tsc`, so an enum widening can leave the build green.
 - MCP tests are CJS under `tsc` — no `import.meta`; stdio smoke spawns `dist/bin.js` with an explicit profile arg. Nested semantic fieldIds: STRUCT on baseTable (`.`→`__`); ARRAY UNNEST join tables need `list_dimensions` `baseTableOnly=false` (ids like `{base}__payments_payment_method`, not `{base}_payments__…`); `toFieldId` uses `split('.').join('__')` (es2017, not `replaceAll`). `compile_query` / `run_metric_query` fill missing FilterGroup/FilterRule `id`s (`ensureFilterIds`) and default missing `tableCalculations` / `sorts` to `[]`. Filter operators are `notNull`/`isNull`, not `isNotNull`. `compile_query` sets `isError` on empty SELECT, compiled SQL `/* ERROR:` comments (unknown filter fieldIds), or missing SELECT aliases. SELECT-alias guard matches `` ` `` / `"` / plain `AS` aliases and skips when zero aliases parse (CTE/first-`FROM` heuristic).
 - Knip: keep type-barrel `ignoreIssues`; delete unused intermediate re-exports rather than broaden ignores.
 - GPG: agent commit/rebase can hang on pinentry; rebase may ignore `commit.gpgsign=false` — finish with `git commit --no-gpg-sign`.

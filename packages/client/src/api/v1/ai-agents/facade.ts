@@ -17,8 +17,8 @@ import { AiAgentsRouterClient } from './router';
 import { AiAgentsSqlApprovalClient } from './sql-approval';
 import { AiAgentsThreadsClient, type StartConversationThreadBody } from './threads';
 
-import type { RequestOptions } from './request-options';
 import type { HttpClient } from '../../../http/http-client';
+import type { RequestOptions } from './request-options';
 import type {
   AgentSuggestions,
   AiAgent,
@@ -43,6 +43,7 @@ import type {
   AiArtifact,
   AiMcpServer,
   AiMcpServerTool,
+  AiProjectMcpServer,
   AiModelOption,
   AiRouterRouteRequest,
   AiRouterRouteResponseResult,
@@ -401,7 +402,7 @@ export class AiAgentsClient extends BaseApiClient {
 
   // ─── MCP servers (EE-guarded upstream) ───────────────────────────────────────
 
-  listProjectMcpServers(projectUuid: string): Promise<AiMcpServer[]> {
+  listProjectMcpServers(projectUuid: string): Promise<AiProjectMcpServer[]> {
     return this.mcpServers.listProjectMcpServers(projectUuid);
   }
 

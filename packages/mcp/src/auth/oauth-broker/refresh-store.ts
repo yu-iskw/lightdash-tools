@@ -1,5 +1,5 @@
 /**
- * Server-side Lightdash refresh-token store (ADR-0036).
+ * Server-side Lightdash refresh-token store (ADR-0037).
  *
  * `consume` is single-use. A second consume of the same handle is `reused`
  * so the broker can revoke the family. `release` undoes a consume when the

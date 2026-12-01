@@ -3,7 +3,6 @@
  * Domain files remain at types/*.ts; see ADR-0003 (file layout follow-up).
  */
 
-import type { Content as Con } from './content';
 import type { AiAgents as A } from '../v1/ai-agents';
 import type { Charts as C } from '../v1/charts';
 import type { Dashboards as D } from '../v1/dashboards';
@@ -15,6 +14,7 @@ import type { Queries as Q } from '../v1/queries';
 import type { SpaceAccess as SA } from '../v1/space-access';
 import type { Spaces as S } from '../v1/spaces';
 import type { Users as U } from '../v1/users';
+import type { Content as Con } from './content';
 
 export namespace V2 {
   export namespace Content {
