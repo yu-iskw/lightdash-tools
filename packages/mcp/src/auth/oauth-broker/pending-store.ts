@@ -36,6 +36,11 @@ export interface IssuedAuthorizationCode {
   accessToken: string;
   expiresIn?: number;
   tokenType: string;
+  /**
+   * Upstream Lightdash refresh token, held only until `/oauth/token` stores it.
+   * Absent when refresh storage is off.
+   */
+  lightdashRefreshToken?: string;
   /** Exact RFC 8707 MCP protected-resource URI bound during authorization. */
   resource: string;
   /** MCP authorization scope. */
@@ -86,6 +91,7 @@ export interface OAuthBrokerStore {
       accessToken: string;
       expiresIn?: number;
       tokenType?: string;
+      lightdashRefreshToken?: string;
     },
   ): Promise<IssuedAuthorizationCode | undefined>;
   /** Atomic get+delete for one-time code consume. */
@@ -184,6 +190,7 @@ export class InMemoryOAuthBrokerStore implements OAuthBrokerStore {
       accessToken: string;
       expiresIn?: number;
       tokenType?: string;
+      lightdashRefreshToken?: string;
     },
   ): Promise<IssuedAuthorizationCode | undefined> {
     this.cleanup();
@@ -199,6 +206,9 @@ export class InMemoryOAuthBrokerStore implements OAuthBrokerStore {
       accessToken: tokens.accessToken,
       expiresIn: tokens.expiresIn,
       tokenType: tokens.tokenType ?? 'Bearer',
+      ...(tokens.lightdashRefreshToken
+        ? { lightdashRefreshToken: tokens.lightdashRefreshToken }
+        : {}),
       resource: pending.resource,
       scope: pending.scope,
       createdAt: Date.now(),

@@ -1,0 +1,42 @@
+import { describe, expect, it } from 'vitest';
+
+import { decodeStoreKey } from '../../config/oauth-store-key.js';
+
+import { decryptRefreshToken, encryptRefreshToken } from './refresh-crypto.js';
+
+const key = Buffer.alloc(32, 7);
+const context = {
+  handleDigest: 'digest-a',
+  familyId: 'family-a',
+  clientId: 'client-a',
+  resource: 'https://mcp.example.com/semantic-layer/v1/mcp',
+};
+
+describe('refresh token encryption', () => {
+  it('round-trips a refresh token', () => {
+    const encrypted = encryptRefreshToken(key, 'ld-refresh', context);
+    expect(encrypted).not.toContain('ld-refresh');
+    expect(decryptRefreshToken(key, encrypted, context)).toBe('ld-refresh');
+  });
+
+  it('rejects a ciphertext moved to another handle', () => {
+    const encrypted = encryptRefreshToken(key, 'ld-refresh', context);
+    expect(() =>
+      decryptRefreshToken(key, encrypted, { ...context, handleDigest: 'digest-b' }),
+    ).toThrow();
+  });
+
+  it('rejects a ciphertext encrypted with a different key', () => {
+    const encrypted = encryptRefreshToken(key, 'ld-refresh', context);
+    expect(() => decryptRefreshToken(Buffer.alloc(32, 8), encrypted, context)).toThrow();
+  });
+
+  it('accepts standard and url-safe base64 keys of 32 bytes', () => {
+    expect(decodeStoreKey(key.toString('base64')).equals(key)).toBe(true);
+    expect(decodeStoreKey(key.toString('base64url')).equals(key)).toBe(true);
+  });
+
+  it('rejects a key that is not 32 bytes', () => {
+    expect(() => decodeStoreKey(Buffer.alloc(16, 1).toString('base64'))).toThrow(/32 bytes/);
+  });
+});

@@ -11,17 +11,29 @@ import { requirePublicUrl } from '../../config/public-url.js';
 import { parseJsonBody, readBody } from '../../transports/http-body.js';
 import { sendJson } from '../../transports/http-response.js';
 
-import { buildBrokerAuthorizationServerMetadata } from './as-metadata.js';
+import { brokerGrantTypes, buildBrokerAuthorizationServerMetadata } from './as-metadata.js';
 import { allowedResourceOrigins, resourceOriginForRequest } from './invoke-origins.js';
 import {
   buildLightdashAuthorizeUrl,
   exchangeLightdashAuthorizationCode,
 } from './lightdash-token.js';
-import { mintMcpAccessToken } from './mcp-access-token.js';
+import { McpAccessTokenExpiredError, mintMcpAccessToken } from './mcp-access-token.js';
 import { InMemoryOAuthBrokerStore } from './pending-store.js';
 import { verifyPkce } from './pkce.js';
+import {
+  attachRefreshToken,
+  cappedExpiryMs,
+  digestOfRefreshToken,
+  handleRefreshTokenGrant,
+  invalidGrant,
+  unavailable,
+  unsupportedGrantType,
+  type TokenErrorResult,
+} from './refresh-grant.js';
+import { ignoreRefreshStoreError } from './refresh-store.js';
 
 import type { IssuedAuthorizationCode, OAuthBrokerStore } from './pending-store.js';
+import type { RefreshStore } from './refresh-store.js';
 import type { McpHttpConfig } from '../../config/load-mcp-config.js';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 
@@ -32,6 +44,15 @@ const AS_BUSY = {
   error: 'temporarily_unavailable',
   error_description: 'Authorization server busy; retry later',
 } as const;
+
+const TOKEN_RESPONSE_HEADERS = {
+  'Cache-Control': 'no-store',
+  Pragma: 'no-cache',
+} as const;
+
+function sendTokenJson(res: ServerResponse, status: number, body: unknown): void {
+  sendJson(res, status, body, TOKEN_RESPONSE_HEADERS);
+}
 
 export interface OAuthBroker {
   handle: (req: IncomingMessage, res: ServerResponse, path: string) => Promise<boolean>;
@@ -392,11 +413,15 @@ async function handleCallback(
     const tokens = await exchangeLightdashAuthorizationCode(config, code);
     // The downstream credential remains server-side. The later MCP token endpoint
     // wraps it in an authenticated-encrypted, resource-bound broker token.
-    // Refresh tokens are deliberately neither persisted nor returned.
+    // A Lightdash refresh token is carried only until that exchange when refresh
+    // storage is enabled (ADR-0036). It is never placed on the client redirect.
     const issued = await store.issueCode(pending, {
       accessToken: tokens.access_token,
       expiresIn: tokens.expires_in,
       tokenType: tokens.token_type,
+      ...(config.oauthRefresh && tokens.refresh_token
+        ? { lightdashRefreshToken: tokens.refresh_token }
+        : {}),
     });
     if (!issued) {
       redirectToClient(res, pending.redirectUri, {
@@ -419,11 +444,6 @@ async function handleCallback(
   }
 }
 
-type TokenGrantError = {
-  status: number;
-  body: { error: string; error_description: string };
-};
-
 type TokenGrantRequest = {
   code: string;
   redirectUri: string;
@@ -432,15 +452,12 @@ type TokenGrantRequest = {
   resource: string;
 };
 
-function parseTokenGrantRequest(params: URLSearchParams): TokenGrantError | TokenGrantRequest {
+function parseTokenGrantRequest(
+  params: URLSearchParams,
+  refreshEnabled: boolean,
+): TokenErrorResult | TokenGrantRequest {
   if (params.get('grant_type') !== 'authorization_code') {
-    return {
-      status: 400,
-      body: {
-        error: 'unsupported_grant_type',
-        error_description: 'Only authorization_code is supported',
-      },
-    };
+    return unsupportedGrantType(refreshEnabled);
   }
 
   const code = params.get('code');
@@ -467,29 +484,24 @@ async function restoreInvalidGrant(
   store: OAuthBrokerStore,
   candidate: IssuedAuthorizationCode,
   description: string,
-): Promise<TokenGrantError> {
+): Promise<TokenErrorResult> {
   await store.restoreCode(candidate);
-  return {
-    status: 400,
-    body: { error: 'invalid_grant', error_description: description },
-  };
+  return invalidGrant(description);
 }
 
 async function validateTokenGrant(
   params: URLSearchParams,
   store: OAuthBrokerStore,
-): Promise<TokenGrantError | { issued: IssuedAuthorizationCode }> {
-  const request = parseTokenGrantRequest(params);
+  refreshEnabled: boolean,
+): Promise<TokenErrorResult | { issued: IssuedAuthorizationCode }> {
+  const request = parseTokenGrantRequest(params, refreshEnabled);
   if ('status' in request) return request;
 
   // Atomic take first. Restore on validation failure so a bad verifier / redirect /
   // resource does not permanently burn a one-time code.
   const candidate = await store.takeCode(request.code);
   if (!candidate) {
-    return {
-      status: 400,
-      body: { error: 'invalid_grant', error_description: 'Invalid or expired code' },
-    };
+    return invalidGrant('Invalid or expired code');
   }
 
   if (candidate.redirectUri !== request.redirectUri) {
@@ -516,6 +528,7 @@ async function handleToken(
   res: ServerResponse,
   config: McpHttpConfig,
   store: OAuthBrokerStore,
+  refreshStore: RefreshStore | undefined,
 ): Promise<void> {
   if (req.method !== 'POST') {
     res.writeHead(405, { Allow: 'POST' }).end();
@@ -525,36 +538,130 @@ async function handleToken(
   const params = await readFormOrJson(req, res, config.maxBodyBytes);
   if (!params) return;
 
-  const grant = await validateTokenGrant(params, store);
-  if ('status' in grant) {
-    sendJson(res, grant.status, grant.body);
+  if (params.get('grant_type') === 'refresh_token') {
+    await handleRefreshGrant(res, config, refreshStore, params);
     return;
   }
 
-  const { issued } = grant;
-  const upstreamLifetimeSeconds = issued.expiresIn ?? 3600;
-  const expiresAtMs = issued.createdAt + upstreamLifetimeSeconds * 1000;
+  const grant = await validateTokenGrant(params, store, Boolean(config.oauthRefresh));
+  if ('status' in grant) {
+    sendTokenJson(res, grant.status, grant.body);
+    return;
+  }
 
+  await sendAuthorizationCodeToken(res, config, store, refreshStore, grant.issued);
+}
+
+async function sendAuthorizationCodeToken(
+  res: ServerResponse,
+  config: McpHttpConfig,
+  store: OAuthBrokerStore,
+  refreshStore: RefreshStore | undefined,
+  issued: IssuedAuthorizationCode,
+): Promise<void> {
+  const nowMs = Date.now();
+  const upstreamLifetimeSeconds = issued.expiresIn ?? 3600;
+  const expiresAtMs = config.oauthRefresh
+    ? cappedExpiryMs(issued.createdAt, nowMs, config.oauthRefresh, upstreamLifetimeSeconds)
+    : issued.createdAt + upstreamLifetimeSeconds * 1000;
+  const attached =
+    config.oauthRefresh && refreshStore
+      ? await attachRefreshToken({ config, refreshStore, issued, nowMs })
+      : { ok: true as const, refreshToken: undefined };
+  if (!attached.ok) {
+    await store.restoreCode(issued);
+    const busy = unavailable('Refresh store is unavailable');
+    sendTokenJson(res, busy.status, busy.body);
+    return;
+  }
+
+  await sendMintedAccessToken({
+    res,
+    config,
+    refreshStore,
+    issued,
+    expiresAtMs,
+    refreshToken: attached.refreshToken,
+  });
+}
+
+async function sendMintedAccessToken(input: {
+  res: ServerResponse;
+  config: McpHttpConfig;
+  refreshStore: RefreshStore | undefined;
+  issued: IssuedAuthorizationCode;
+  expiresAtMs: number;
+  refreshToken: string | undefined;
+}): Promise<void> {
   try {
-    const minted = mintMcpAccessToken(config, {
-      lightdashAccessToken: issued.accessToken,
-      clientId: issued.clientId,
-      resource: issued.resource,
-      scope: issued.scope,
-      expiresAtMs,
+    const minted = mintMcpAccessToken(input.config, {
+      lightdashAccessToken: input.issued.accessToken,
+      clientId: input.issued.clientId,
+      resource: input.issued.resource,
+      scope: input.issued.scope,
+      expiresAtMs: input.expiresAtMs,
     });
-    sendJson(res, 200, {
+    sendTokenJson(input.res, 200, {
       access_token: minted.accessToken,
       token_type: 'Bearer',
       expires_in: minted.expiresIn,
-      scope: issued.scope,
+      ...(input.refreshToken ? { refresh_token: input.refreshToken } : {}),
+      scope: input.issued.scope,
     });
-  } catch {
-    sendJson(res, 400, {
-      error: 'invalid_grant',
-      error_description: 'Upstream Lightdash credential expired before broker token issuance',
-    });
+  } catch (error) {
+    if (!(error instanceof McpAccessTokenExpiredError)) throw error;
+    if (input.refreshToken && input.refreshStore) {
+      const digest = digestOfRefreshToken(input.refreshToken);
+      if (digest) await ignoreRefreshStoreError(input.refreshStore.delete(digest));
+    }
+    const expired = invalidGrant(
+      'Upstream Lightdash credential expired before broker token issuance',
+    );
+    sendTokenJson(input.res, expired.status, expired.body);
   }
+}
+
+async function handleRefreshGrant(
+  res: ServerResponse,
+  config: McpHttpConfig,
+  refreshStore: RefreshStore | undefined,
+  params: URLSearchParams,
+): Promise<void> {
+  if (!config.oauthRefresh || !refreshStore) {
+    const unsupported = unsupportedGrantType();
+    sendTokenJson(res, unsupported.status, unsupported.body);
+    return;
+  }
+
+  const refreshToken = params.get('refresh_token');
+  const clientId = params.get('client_id') ?? undefined;
+  const resources = params.getAll('resource');
+  if (!refreshToken || resources.length > 1) {
+    sendTokenJson(res, 400, {
+      error: 'invalid_request',
+      error_description: 'refresh_token is required and at most one resource may be provided',
+    });
+    return;
+  }
+
+  const requestedResource = resources[0];
+  const canonical =
+    requestedResource === undefined ? undefined : allowedMcpResource(config, requestedResource);
+  if (requestedResource !== undefined && !canonical) {
+    const mismatch = invalidGrant('resource mismatch');
+    sendTokenJson(res, mismatch.status, mismatch.body);
+    return;
+  }
+
+  const result = await handleRefreshTokenGrant({
+    config,
+    refreshStore,
+    refreshToken,
+    resource: canonical,
+    clientId,
+    isResourceAllowed: (resource) => allowedMcpResource(config, resource) !== undefined,
+  });
+  sendTokenJson(res, result.status, result.body);
 }
 
 async function handleRegister(
@@ -603,7 +710,7 @@ async function handleRegister(
     client_id: registered.clientId,
     client_id_issued_at: Math.floor(registered.createdAt / 1000),
     redirect_uris: [...registered.redirectUris],
-    grant_types: ['authorization_code'],
+    grant_types: brokerGrantTypes(config),
     response_types: ['code'],
     token_endpoint_auth_method: 'none',
     client_name: params.get('client_name') ?? 'MCP Client',
@@ -646,7 +753,11 @@ export function isOAuthBrokerPath(path: string): boolean {
 export function createOAuthBroker(
   config: McpHttpConfig,
   store: OAuthBrokerStore = new InMemoryOAuthBrokerStore(),
+  refreshStore?: RefreshStore,
 ): OAuthBroker {
+  if (config.oauthRefresh && !refreshStore) {
+    throw new Error('OAuth refresh is configured but no refresh store was opened');
+  }
   return {
     async handle(req, res, path): Promise<boolean> {
       if (!isOAuthBrokerPath(path)) {
@@ -674,7 +785,7 @@ export function createOAuthBroker(
       }
 
       if (path === OAUTH_TOKEN_PATH) {
-        await handleToken(req, res, config, store);
+        await handleToken(req, res, config, store, refreshStore);
         return true;
       }
 

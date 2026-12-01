@@ -1,6 +1,6 @@
 # OAuth-backed Streamable HTTP MCP
 
-Operator guide for hosted `@lightdash-tools/mcp` with a **server-held Lightdash OAuth application** (confidential client + dual-leg broker). Architecture: [ADR-0007](../adr/0007-mcp-http-transport-auth-modes-sdk-v2.md) as amended by [ADR-0026](../adr/0026-mcp-oauth-dual-leg-token-boundary.md) and [ADR-0027](../adr/0027-mcp-oauth-extra-invoke-origins.md). Protocol: [MCP Authorization 2026-07-28](https://modelcontextprotocol.io/specification/2026-07-28/basic/authorization). Threat model: [mcp-oauth-threat-model.md](mcp-oauth-threat-model.md).
+Operator guide for hosted `@lightdash-tools/mcp` with a **server-held Lightdash OAuth application** (confidential client + dual-leg broker). Architecture: [ADR-0007](../adr/0007-mcp-http-transport-auth-modes-sdk-v2.md) as amended by [ADR-0026](../adr/0026-mcp-oauth-dual-leg-token-boundary.md), [ADR-0027](../adr/0027-mcp-oauth-extra-invoke-origins.md), and [ADR-0036](../adr/0036-mcp-oauth-optional-refresh-with-pluggable-store.md). Protocol: [MCP Authorization 2026-07-28](https://modelcontextprotocol.io/specification/2026-07-28/basic/authorization). Threat model: [mcp-oauth-threat-model.md](mcp-oauth-threat-model.md).
 
 ## Mental model
 
@@ -10,6 +10,7 @@ Operator guide for hosted `@lightdash-tools/mcp` with a **server-held Lightdash 
 | Redirect URI (one, shared)             | `{PUBLIC_URL}/oauth/callback`                                                                                    |
 | AS façade for MCP clients              | MCP host (`/oauth/*`, PRM `authorization_servers` = `PUBLIC_URL`, or an extra invoke origin when `Host` matches) |
 | MCP access token                       | Broker-issued `ldmcp1.*` AEAD bearer; audience = exact enabled profile resource                                  |
+| MCP refresh token (optional)           | Broker-issued `ldmcpr1.*` handle. The Lightdash refresh token stays encrypted in the configured store            |
 | Downstream Lightdash credential        | Recovered server-side from the broker token only; never returned as the MCP client bearer                        |
 | Resource servers                       | Profile paths (`/semantic-layer/v1/mcp`, …)                                                                      |
 | MCP clients (Claude Code / Cursor)     | **URL only** — no client secret                                                                                  |
@@ -40,6 +41,7 @@ Lightdash API
 | Reject raw Lightdash bearers as MCP credentials                   | Supported                                                                                                                          |
 | Sticky `/oauth/*` (or single replica) during authorize→token      | Required — in-memory pending/DCR/code store ([ADR-0019](../adr/0019-mcp-stateless-protocol-core-without-redis-ephemeral-store.md)) |
 | Stateless profile MCP requests after token issuance               | Supported — any replica sharing the OAuth client secret                                                                            |
+| Optional refresh across access-token expiry                       | Supported when `LIGHTDASH_TOOLS_OAUTH_STORE` is set ([ADR-0036](../adr/0036-mcp-oauth-optional-refresh-with-pluggable-store.md))   |
 | Per-client consent UI before Lightdash redirect (confused deputy) | **Not implemented** — see threat model                                                                                             |
 | Per-token MCP revocation store                                    | **Not implemented** — expiry / client-secret rotation / upstream revoke                                                            |
 
@@ -64,6 +66,42 @@ npx @lightdash-tools/mcp http
 2. Register redirect URI exactly: `https://lightdash-mcp.example.com/oauth/callback`.
 3. Put client id/secret on the **MCP server** (Secret Manager / platform env), never in client `mcp.json`.
 4. For multi-replica hosting: sticky-route `/oauth/*` (or run one broker replica); profile MCP paths may load-balance.
+
+## Optional refresh
+
+Unset, the broker does not store refresh tokens. MCP clients sign in again when `ldmcp1.*` expires.
+
+To keep a session across that expiry, set a store. The Lightdash OAuth client must include the `refresh_token` grant. The broker then returns an `ldmcpr1.*` refresh token. The resource server does not change: an expired access token is still HTTP 401, and the client refreshes at `/oauth/token`.
+
+```bash
+export LIGHTDASH_TOOLS_OAUTH_STORE="firestore" # postgres | redis | firestore
+export LIGHTDASH_TOOLS_OAUTH_STORE_KEY="$(openssl rand -base64 32)"
+export LIGHTDASH_TOOLS_MCP_MAX_SESSION_SECONDS="2592000" # required; no default
+
+# One connection setting, matching the store:
+export LIGHTDASH_TOOLS_OAUTH_STORE_FIRESTORE_PROJECT="my-gcp-project"
+# export LIGHTDASH_TOOLS_OAUTH_STORE_FIRESTORE_COLLECTION="oauth_refresh" # optional
+# export LIGHTDASH_TOOLS_OAUTH_STORE_POSTGRES_URL="postgres://..."
+# export LIGHTDASH_TOOLS_OAUTH_STORE_REDIS_URL="redis://..."
+```
+
+Startup fails if the store is set and the key, the max session, or the matching connection setting is missing. `LIGHTDASH_TOOLS_MCP_STORE` and `LIGHTDASH_TOOLS_MCP_REDIS_URL` stay rejected.
+
+### Local Compose
+
+`docker-compose.dev.yml` can start one store next to MCP. In `.env`, set `LIGHTDASH_TOOLS_OAUTH_STORE` and `COMPOSE_PROFILES` to the same name (`postgres`, `redis`, or `firestore`), plus the store key and `LIGHTDASH_TOOLS_MCP_MAX_SESSION_SECONDS`. `OAUTH_STORE_PASSWORD` defaults to `oauth` and must stay URL-safe.
+
+```bash
+docker compose -f docker-compose.dev.yml up --build
+```
+
+Compose sets the in-network Postgres and Redis URLs and `FIRESTORE_EMULATOR_HOST=firestore:8080`. The Firestore profile is the emulator, with project id `local-oauth` unless `.env` sets `LIGHTDASH_TOOLS_OAUTH_STORE_FIRESTORE_PROJECT`. Store ports are not published on the host. `up` with no profile leaves refresh off.
+
+MCP waits until the selected store is healthy. A store kind whose profile is not running fails at startup.
+
+The store key is separate from the Lightdash client secret. Postgres creates `lightdash_tools_oauth_refresh` on startup. Firestore uses Application Default Credentials. A crash after Lightdash accepts a refresh and before the new handle is stored requires a new sign-in.
+
+Do not log `ldmcpr1.*` values or the store key. Reuse of a refresh handle revokes that session's family.
 
 Verify:
 

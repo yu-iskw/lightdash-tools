@@ -135,6 +135,7 @@ describe('oauth broker helpers', () => {
     expect(metadata.authorization_endpoint).toBe('https://mcp.example.com/oauth/authorize');
     expect(metadata.token_endpoint).toBe('https://mcp.example.com/oauth/token');
     expect(metadata.registration_endpoint).toBe('https://mcp.example.com/oauth/register');
+    expect(metadata.grant_types_supported).toEqual(['authorization_code']);
   });
 
   it('moves token and DCR onto an extra invoke origin while issuer stays public', () => {

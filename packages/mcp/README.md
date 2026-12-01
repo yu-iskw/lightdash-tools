@@ -81,7 +81,7 @@ HTTP process probes (unauthenticated, not MCP tools; always mounted even when `L
 - Hosted OAuth (Cursor URL-only): [docs/operators/cursor-claude.md](../../docs/operators/cursor-claude.md)
 - Operator guide: [docs/operators/mcp-oauth.md](../../docs/operators/mcp-oauth.md)
 
-Local Compose smoke: `docker compose -f docker-compose.dev.yml up --build` → `http://localhost:8080/semantic-layer/v1/mcp` (Compose healthcheck is `GET /health/live`).
+Local Compose smoke: `docker compose -f docker-compose.dev.yml up --build` → `http://localhost:8080/semantic-layer/v1/mcp` (Compose healthcheck is `GET /health/live`). Optional refresh stores use profiles `postgres`, `redis`, or `firestore` ([Local Compose](../../docs/operators/mcp-oauth.md#local-compose)).
 
 ## Configuration
 

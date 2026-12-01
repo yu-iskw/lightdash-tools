@@ -25,17 +25,22 @@
     "test": "pnpm --dir ../.. exec vitest run packages/mcp/src"
   },
   "dependencies": {
+    "@google-cloud/firestore": "^9.4.1",
     "@lightdash-tools/client": "workspace:*",
     "@lightdash-tools/common": "workspace:*",
     "@modelcontextprotocol/node": "2.0.0",
     "@modelcontextprotocol/server": "2.0.0",
     "commander": "^15.0.0",
     "hono": "^4.13.0",
+    "ioredis": "^6.1.0",
+    "pg": "^8.23.1",
     "zod": "^4.4.3"
   },
   "devDependencies": {
+    "@electric-sql/pglite": "^0.6.0",
     "@modelcontextprotocol/client": "2.0.0",
-    "@types/node": "^25.9.3"
+    "@types/node": "^25.9.3",
+    "@types/pg": "^8.23.1"
   },
   "publishConfig": {
     "access": "public"

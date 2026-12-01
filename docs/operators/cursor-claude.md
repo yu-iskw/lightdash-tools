@@ -59,6 +59,8 @@ Use Cloudflare quick tunnel so Cursor’s post-callback Mozilla GETs to PRM/AS m
    docker compose -f docker-compose.dev.yml up --build -d
    ```
 
+   To exercise refresh, set `LIGHTDASH_TOOLS_OAUTH_STORE` and `COMPOSE_PROFILES` to the same name before that command. See [Local Compose](mcp-oauth.md#local-compose).
+
 4. Register in Lightdash:
 
    ```text
