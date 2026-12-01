@@ -112,7 +112,7 @@ WrongResource ==
     /\ life = "open"
     /\ UNCHANGED vars
 
-\* takeUsableRecord: RefreshCryptoError, then revokeFamily.
+\* Ciphertext does not authenticate. Delete this row. Do not revoke the family.
 DecryptFails ==
     /\ slot = "live"
     /\ ~inflight
@@ -120,9 +120,8 @@ DecryptFails ==
     /\ ~resurrected
     /\ rotations = 0
     /\ slot' = "gone"
-    /\ reuseDone' = TRUE
     /\ fault' = "decrypt"
-    /\ UNCHANGED <<access, life, inflight, replay, resurrected, entered, rotations>>
+    /\ UNCHANGED <<access, life, inflight, replay, reuseDone, resurrected, entered, rotations>>
 
 \* takeUsableRecord: consume returns ok. The handle is now single-use.
 BeginRefresh ==

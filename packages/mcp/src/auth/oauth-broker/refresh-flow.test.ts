@@ -7,7 +7,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { makeTestMcpHttpConfig } from '../../config/test-mcp-http-config.js';
 
 import { verifyMcpAccessToken } from './mcp-access-token.js';
-import { handleRefreshTokenGrant } from './refresh-grant.js';
+import { encryptRefreshToken } from './refresh-crypto.js';
+import { digestOfRefreshToken, handleRefreshTokenGrant } from './refresh-grant.js';
 import { InMemoryRefreshStore } from './refresh-store.js';
 import { createOAuthBroker } from './routes.js';
 
@@ -15,6 +16,12 @@ import type { McpHttpConfig, OAuthRefreshConfig } from '../../config/load-mcp-co
 import type { IncomingMessage, ServerResponse } from 'node:http';
 
 const RESOURCE = 'https://mcp.example.com/semantic-layer/v1/mcp';
+
+function requireDigest(token: string): string {
+  const digest = digestOfRefreshToken(token);
+  if (!digest) throw new Error('malformed refresh token');
+  return digest;
+}
 const STORE_KEY = Buffer.alloc(32, 5).toString('base64');
 
 function refreshConfig(maxSessionSeconds = 86_400): OAuthRefreshConfig {
@@ -289,9 +296,7 @@ describe('oauth refresh flow', () => {
     );
     expect(unavailable.statusCode).toBe(503);
 
-    const handle = issued.refreshToken.split('.')[1];
-    expect(handle).toBeTruthy();
-    const digest = createHash('sha256').update(handle!).digest('hex');
+    const digest = requireDigest(issued.refreshToken);
     const stored = await issued.store.consume(digest);
     expect(stored.status).toBe('ok');
     if (stored.status !== 'ok') return;
@@ -427,5 +432,65 @@ describe('oauth refresh flow', () => {
     });
     expect(failed.status).toBe(400);
     expect(failed.body.error_description).toBe('Upstream refresh did not rotate the refresh token');
+  });
+
+  it('does not revoke another family when a store row is forged', async () => {
+    const issued = await issueBrokerTokens({ access: 'ld-access', refresh: 'ld-refresh-1' });
+    const attackerHandle = 'attacker-chosen-handle';
+    const victimDigest = requireDigest(issued.refreshToken);
+    const attackerDigest = requireDigest(`ldmcpr1.${attackerHandle}`);
+    const victim = await issued.store.consume(victimDigest);
+    expect(victim.status).toBe('ok');
+    if (victim.status !== 'ok') return;
+    await issued.store.release(victimDigest);
+
+    await issued.store.put(attackerDigest, {
+      ...victim.record,
+      encryptedRefreshToken: 'not-a-ciphertext',
+    });
+
+    const forged = await handleRefreshTokenGrant({
+      config: issued.config,
+      refreshStore: issued.store,
+      refreshToken: `ldmcpr1.${attackerHandle}`,
+      resource: RESOURCE,
+    });
+    expect(forged.status).toBe(400);
+    expect(forged.body.error).toBe('invalid_grant');
+
+    const stillThere = await issued.store.consume(victimDigest);
+    expect(stillThere.status).toBe('ok');
+  });
+
+  it('rejects a store row whose session start was extended', async () => {
+    const issued = await issueBrokerTokens({ access: 'ld-access', refresh: 'ld-refresh-1' });
+    const digest = requireDigest(issued.refreshToken);
+    const stored = await issued.store.consume(digest);
+    expect(stored.status).toBe('ok');
+    if (stored.status !== 'ok') return;
+
+    const extendedAt = stored.record.firstIssuedAtMs + 86_400_000;
+    await issued.store.put(digest, {
+      ...stored.record,
+      firstIssuedAtMs: extendedAt,
+      encryptedRefreshToken: encryptRefreshToken(Buffer.from(STORE_KEY, 'base64'), 'ld-refresh-1', {
+        handleDigest: digest,
+        familyId: stored.record.familyId,
+        clientId: stored.record.clientId,
+        resource: stored.record.resource,
+        scope: stored.record.scope,
+        firstIssuedAtMs: stored.record.firstIssuedAtMs,
+      }),
+    });
+
+    const extended = await handleRefreshTokenGrant({
+      config: issued.config,
+      refreshStore: issued.store,
+      refreshToken: issued.refreshToken,
+      resource: RESOURCE,
+      nowMs: extendedAt + 1_000,
+    });
+    expect(extended.status).toBe(400);
+    expect(extended.body.error_description).toBe('Invalid refresh token');
   });
 });

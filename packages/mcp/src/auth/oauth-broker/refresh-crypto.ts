@@ -16,12 +16,14 @@ const IV_BYTES = 12;
 const AUTH_TAG_BYTES = 16;
 const KEY_BYTES = 32;
 
-/** Row fields bound into the AES-GCM tag so a ciphertext cannot be moved to another handle. */
+/** Row fields bound into the AES-GCM tag so a ciphertext cannot be moved to another row. */
 export interface RefreshCipherContext {
   handleDigest: string;
   familyId: string;
   clientId: string;
   resource: string;
+  scope?: string;
+  firstIssuedAtMs: number;
 }
 
 /** Encrypts one upstream refresh token. Output is `iv.ciphertext.tag`, base64url. */
@@ -67,10 +69,17 @@ export function decryptRefreshToken(
 }
 
 function additionalData(context: RefreshCipherContext): Buffer {
+  const fields = [
+    AAD_PREFIX,
+    context.handleDigest,
+    context.familyId,
+    context.clientId,
+    context.resource,
+    context.scope ?? '',
+    String(context.firstIssuedAtMs),
+  ];
   return Buffer.from(
-    [AAD_PREFIX, context.handleDigest, context.familyId, context.clientId, context.resource].join(
-      '\0',
-    ),
+    fields.map((field) => `${Buffer.byteLength(field, 'utf8')}:${field}`).join('\0'),
     'utf8',
   );
 }

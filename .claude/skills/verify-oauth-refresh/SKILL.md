@@ -41,7 +41,7 @@ Confirmed against working-tree content on top of commit `7c7a682d665a761546985e2
 | `attachRefreshToken` in `refresh-grant.ts`                                                 | `SignIn`                                                              |
 | `consumeOrUnavailable` when it catches `RefreshStoreError`                                 | `StoreUnavailable`                                                    |
 | `takeUsableRecord` resource mismatch, then `release`                                       | `WrongResource`                                                       |
-| `takeUsableRecord` decrypt failure, then `revokeFamily`                                    | `DecryptFails`                                                        |
+| `takeUsableRecord` decrypt failure, then delete that row (no family revoke)                | `DecryptFails`                                                        |
 | `takeUsableRecord` successful `consume`                                                    | `BeginRefresh`                                                        |
 | `takeUsableRecord` past `firstIssuedAtMs + maxSessionSeconds`, then `revokeFamily`         | `BeginRefreshExpiredSession`                                          |
 | `refreshUpstream` retryable error, then `release`                                          | `UpstreamDown`                                                        |

@@ -131,10 +131,10 @@ class FirestoreRefreshStore implements RefreshStore {
         const revoked = await tx.get(revokedDocId(doc.familyId));
         if (revoked) {
           await tx.delete(handleDigest);
-          return { status: 'reused' as const, familyId: doc.familyId };
+          return { status: 'reused' as const, record: toRecord(doc) };
         }
         if (doc.consumedAtMs !== null) {
-          return { status: 'reused' as const, familyId: doc.familyId };
+          return { status: 'reused' as const, record: toRecord(doc) };
         }
         await tx.set(handleDigest, { ...doc, consumedAtMs: Date.now() });
         return { status: 'ok' as const, record: toRecord(doc) };

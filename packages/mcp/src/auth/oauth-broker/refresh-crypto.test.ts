@@ -10,6 +10,8 @@ const context = {
   familyId: 'family-a',
   clientId: 'client-a',
   resource: 'https://mcp.example.com/semantic-layer/v1/mcp',
+  scope: 'mcp:read',
+  firstIssuedAtMs: 1_700_000_000_000,
 };
 
 describe('refresh token encryption', () => {
@@ -17,6 +19,16 @@ describe('refresh token encryption', () => {
     const encrypted = encryptRefreshToken(key, 'ld-refresh', context);
     expect(encrypted).not.toContain('ld-refresh');
     expect(decryptRefreshToken(key, encrypted, context)).toBe('ld-refresh');
+  });
+
+  it('rejects a ciphertext whose session start was changed', () => {
+    const encrypted = encryptRefreshToken(key, 'ld-refresh', context);
+    expect(() =>
+      decryptRefreshToken(key, encrypted, {
+        ...context,
+        firstIssuedAtMs: context.firstIssuedAtMs + 60_000,
+      }),
+    ).toThrow();
   });
 
   it('rejects a ciphertext moved to another handle', () => {

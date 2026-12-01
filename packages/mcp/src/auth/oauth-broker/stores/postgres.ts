@@ -167,7 +167,7 @@ class PostgresRefreshStore implements RefreshStore {
       await ignoreRefreshStoreError(this.sweep());
       const row = decided.rows[0];
       if (!row) return { status: 'missing' };
-      if (row.outcome === 'reused') return { status: 'reused', familyId: row.family_id };
+      if (row.outcome === 'reused') return { status: 'reused', record: mapRow(row) };
       return { status: 'ok', record: mapRow(row) };
     });
   }

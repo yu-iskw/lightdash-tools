@@ -34,7 +34,7 @@ function exerciseRefreshStore(openStore: () => Promise<RefreshStore>): void {
     const first = await store.consume('digest-a');
     expect(first).toMatchObject({ status: 'ok', record: { familyId: 'family-a' } });
     const second = await store.consume('digest-a');
-    expect(second).toEqual({ status: 'reused', familyId: 'family-a' });
+    expect(second).toMatchObject({ status: 'reused', record: { familyId: 'family-a' } });
   });
 
   it('reports a missing handle', async () => {
@@ -49,7 +49,7 @@ function exerciseRefreshStore(openStore: () => Promise<RefreshStore>): void {
     const ok = results.filter((result) => result.status === 'ok');
     const reused = results.filter((result) => result.status === 'reused');
     expect(ok).toHaveLength(1);
-    expect(reused).toEqual([{ status: 'reused', familyId: 'family-race' }]);
+    expect(reused).toMatchObject([{ status: 'reused', record: { familyId: 'family-race' } }]);
   });
 
   it('releases a consume so the same handle can be retried', async () => {

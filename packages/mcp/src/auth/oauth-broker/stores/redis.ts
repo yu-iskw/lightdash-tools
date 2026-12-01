@@ -139,7 +139,7 @@ class RedisRefreshStore implements RefreshStore {
       if (updated === 'missing') return { status: 'missing' };
       if (!updated.wrote) {
         if (updated.drop) await this.commit(this.client.multi().del(key));
-        return { status: 'reused', familyId: updated.payload.familyId };
+        return { status: 'reused', record: toRecord(updated.payload) };
       }
       return { status: 'ok', record: toRecord(updated.payload) };
     });

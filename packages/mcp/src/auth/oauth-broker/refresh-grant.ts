@@ -12,6 +12,7 @@ import { decryptRefreshToken, encryptRefreshToken, RefreshCryptoError } from './
 import { ignoreRefreshStoreError, RefreshStoreError, sessionEndMs } from './refresh-store.js';
 
 import type { IssuedAuthorizationCode } from './pending-store.js';
+import type { RefreshCipherContext } from './refresh-crypto.js';
 import type { ConsumeResult, RefreshStore, RefreshStoreRecord } from './refresh-store.js';
 import type { McpHttpConfig, OAuthRefreshPolicy } from '../../config/load-mcp-config.js';
 
@@ -171,16 +172,22 @@ async function takeUsableRecord(
   const consumed = await consumeOrUnavailable(store, digest);
   if (!consumed) return stop(unavailable('Refresh store is unavailable'));
   if (consumed.status === 'missing') return stop(invalidGrant('Invalid or expired refresh token'));
+
+  const record = consumed.record;
+  const upstreamRefresh = decryptStoredRefresh(refresh, digest, record);
+  if (upstreamRefresh === undefined) {
+    console.warn('OAuth refresh token could not be decrypted');
+    await ignoreRefreshStoreError(store.delete(digest));
+    return stop(invalidGrant('Invalid refresh token'));
+  }
   if (consumed.status === 'reused') {
     return revokeAndReject(
       store,
-      consumed.familyId,
-      `OAuth refresh token reuse; revoking family ${consumed.familyId}`,
+      record.familyId,
+      `OAuth refresh token reuse; revoking family ${record.familyId}`,
       'Refresh token has already been used',
     );
   }
-
-  const record = consumed.record;
   if (nowMs > sessionEndMs(record.firstIssuedAtMs, refresh.maxSessionSeconds)) {
     return revokeAndReject(
       store,
@@ -194,27 +201,23 @@ async function takeUsableRecord(
     await ignoreRefreshStoreError(store.release(digest));
     return stop(invalidGrant(mismatch));
   }
+  return { ok: true, value: { record, upstreamRefresh } };
+}
 
+function decryptStoredRefresh(
+  refresh: OAuthRefreshPolicy,
+  digest: string,
+  record: RefreshStoreRecord,
+): string | undefined {
   try {
-    const upstreamRefresh = decryptRefreshToken(
+    return decryptRefreshToken(
       decodeStoreKey(refresh.key.expose()),
       record.encryptedRefreshToken,
-      {
-        handleDigest: digest,
-        familyId: record.familyId,
-        clientId: record.clientId,
-        resource: record.resource,
-      },
+      cipherContext(digest, record),
     );
-    return { ok: true, value: { record, upstreamRefresh } };
   } catch (error) {
     if (!(error instanceof RefreshCryptoError)) throw error;
-    return revokeAndReject(
-      store,
-      record.familyId,
-      `OAuth refresh token could not be decrypted; revoking family ${record.familyId}`,
-      'Invalid refresh token',
-    );
+    return undefined;
   }
 }
 
@@ -383,14 +386,22 @@ function newRecord(
     encryptedRefreshToken: encryptRefreshToken(
       decodeStoreKey(refresh.key.expose()),
       upstreamRefreshToken,
-      {
-        handleDigest: stored.handleDigest,
+      cipherContext(stored.handleDigest, {
         familyId: stored.familyId,
         clientId: issued.clientId,
         resource: issued.resource,
-      },
+        scope: issued.scope,
+        firstIssuedAtMs: stored.firstIssuedAtMs,
+      }),
     ),
   };
+}
+
+function cipherContext(
+  handleDigest: string,
+  fields: Omit<RefreshCipherContext, 'handleDigest'>,
+): RefreshCipherContext {
+  return { handleDigest, ...fields };
 }
 
 function digestHandle(handle: string): string {

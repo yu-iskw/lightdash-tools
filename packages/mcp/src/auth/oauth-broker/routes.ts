@@ -560,9 +560,10 @@ async function sendAuthorizationCodeToken(
   issued: IssuedAuthorizationCode,
 ): Promise<void> {
   const nowMs = Date.now();
+  const firstIssuedAtMs = nowMs;
   const upstreamLifetimeSeconds = issued.expiresIn ?? 3600;
   const expiresAtMs = config.oauthRefresh
-    ? cappedExpiryMs(issued.createdAt, nowMs, config.oauthRefresh, upstreamLifetimeSeconds)
+    ? cappedExpiryMs(nowMs, firstIssuedAtMs, config.oauthRefresh, upstreamLifetimeSeconds)
     : issued.createdAt + upstreamLifetimeSeconds * 1000;
   const attached =
     config.oauthRefresh && refreshStore

@@ -29,7 +29,7 @@ export interface RefreshStoreRecord {
 export type ConsumeResult =
   | { status: 'missing' }
   | { status: 'ok'; record: RefreshStoreRecord }
-  | { status: 'reused'; familyId: string };
+  | { status: 'reused'; record: RefreshStoreRecord };
 
 export interface RefreshStore {
   put(handleDigest: string, record: RefreshStoreRecord): Promise<void>;
@@ -110,7 +110,7 @@ export class InMemoryRefreshStore implements RefreshStore {
       const row = this.rows.get(handleDigest);
       if (!row) return { status: 'missing' };
       if (row.consumed || this.revoked.has(row.record.familyId)) {
-        return { status: 'reused', familyId: row.record.familyId };
+        return { status: 'reused', record: cloneRecord(row.record) };
       }
       row.consumed = true;
       return { status: 'ok', record: cloneRecord(row.record) };
