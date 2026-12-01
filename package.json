@@ -55,7 +55,7 @@
     "eslint-plugin-unicorn": "^79.0.0",
     "knip": "^6.29.0",
     "prettier": "^3.9.9",
-    "sort-package-json": "^4.0.0",
+    "sort-package-json": "^4.1.0",
     "typescript": "^6.0.3",
     "vite": "8.1.6",
     "vitest": "4.1.12"
