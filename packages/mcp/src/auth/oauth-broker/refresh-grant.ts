@@ -66,12 +66,12 @@ export function digestOfRefreshToken(token: string): string | undefined {
  */
 export async function attachRefreshToken(input: {
   config: McpHttpConfig;
-  refreshStore: RefreshStore;
+  refreshStore?: RefreshStore;
   issued: IssuedAuthorizationCode;
   nowMs: number;
 }): Promise<AttachRefreshResult> {
   const refresh = input.config.oauthRefresh;
-  if (!refresh || refresh.kind === 'sealed') return { ok: true };
+  if (!refresh) return { ok: true };
   const upstream = input.issued.lightdashRefreshToken;
   if (!upstream) {
     console.warn(
@@ -79,6 +79,19 @@ export async function attachRefreshToken(input: {
     );
     return { ok: true };
   }
+  if (refresh.kind === 'sealed') {
+    return {
+      ok: true,
+      refreshToken: sealRefreshToken(input.config, {
+        upstreamRefresh: upstream,
+        clientId: input.issued.clientId,
+        resource: input.issued.resource,
+        scope: input.issued.scope,
+        firstIssuedAtMs: input.nowMs,
+      }),
+    };
+  }
+  if (!input.refreshStore) return { ok: true };
 
   const minted = mintRefreshHandle();
   try {
@@ -96,33 +109,6 @@ export async function attachRefreshToken(input: {
     throw error;
   }
   return { ok: true, refreshToken: minted.token };
-}
-
-/** Seals the upstream refresh token into the MCP refresh token. No store write. */
-export function attachSealedRefreshToken(input: {
-  config: McpHttpConfig;
-  issued: IssuedAuthorizationCode;
-  nowMs: number;
-}): AttachRefreshResult {
-  const refresh = input.config.oauthRefresh;
-  if (!refresh || refresh.kind !== 'sealed') return { ok: true };
-  const upstream = input.issued.lightdashRefreshToken;
-  if (!upstream) {
-    console.warn(
-      'Lightdash token response did not include a refresh_token; MCP refresh was not issued',
-    );
-    return { ok: true };
-  }
-  return {
-    ok: true,
-    refreshToken: sealRefreshToken(input.config, {
-      upstreamRefresh: upstream,
-      clientId: input.issued.clientId,
-      resource: input.issued.resource,
-      scope: input.issued.scope,
-      firstIssuedAtMs: input.nowMs,
-    }),
-  };
 }
 
 async function handleSealedRefreshTokenGrant(input: {

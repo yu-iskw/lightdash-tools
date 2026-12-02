@@ -30,7 +30,6 @@ interface SealedClientPayload {
 
 export interface SealedClientCodec {
   seal(claims: SealedClientClaims): string;
-  /** Undefined when the id is missing, tampered, or not a sealed client id. */
   open(clientId: string): SealedClientClaims | undefined;
 }
 
@@ -83,7 +82,6 @@ export function createSealedClientCodec(config: McpHttpConfig): SealedClientCode
 
     open(clientId: string): SealedClientClaims | undefined {
       if (clientId.length === 0 || clientId.length > MAX_CLIENT_ID_LENGTH) return undefined;
-      if (!config.oauthClientSecret) return undefined;
       const parts = clientId.split('.');
       if (parts.length !== 4 || parts[0] !== CLIENT_PREFIX) return undefined;
 

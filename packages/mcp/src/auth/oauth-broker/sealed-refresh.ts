@@ -90,13 +90,11 @@ export function sealRefreshToken(config: McpHttpConfig, claims: SealedRefreshCla
   ].join('.');
 }
 
-/** Returns undefined for a malformed, tampered, expired-key, or oversized token. */
 export function openSealedRefreshToken(
   config: McpHttpConfig,
   token: string,
 ): SealedRefreshClaims | undefined {
   if (token.length === 0 || token.length > MAX_TOKEN_LENGTH) return undefined;
-  if (!config.oauthClientSecret) return undefined;
 
   const parts = token.split('.');
   if (parts.length !== 4 || parts[0] !== TOKEN_PREFIX) return undefined;

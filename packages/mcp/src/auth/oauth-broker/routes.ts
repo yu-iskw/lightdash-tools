@@ -22,7 +22,6 @@ import { InMemoryOAuthBrokerStore } from './pending-store.js';
 import { verifyPkce } from './pkce.js';
 import {
   attachRefreshToken,
-  attachSealedRefreshToken,
   cappedExpiryMs,
   digestOfRefreshToken,
   handleRefreshTokenGrant,
@@ -566,12 +565,9 @@ async function sendAuthorizationCodeToken(
   const expiresAtMs = config.oauthRefresh
     ? cappedExpiryMs(nowMs, firstIssuedAtMs, config.oauthRefresh, upstreamLifetimeSeconds)
     : issued.createdAt + upstreamLifetimeSeconds * 1000;
-  const attached =
-    config.oauthRefresh?.kind === 'sealed'
-      ? attachSealedRefreshToken({ config, issued, nowMs })
-      : config.oauthRefresh && refreshStore
-        ? await attachRefreshToken({ config, refreshStore, issued, nowMs })
-        : { ok: true as const, refreshToken: undefined };
+  const attached = config.oauthRefresh
+    ? await attachRefreshToken({ config, refreshStore, issued, nowMs })
+    : { ok: true as const };
   if (!attached.ok) {
     await store.restoreCode(issued);
     const busy = unavailable('Refresh store is unavailable');
