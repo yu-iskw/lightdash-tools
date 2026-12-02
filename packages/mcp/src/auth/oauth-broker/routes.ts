@@ -614,7 +614,7 @@ async function sendMintedAccessToken(input: {
     });
   } catch (error) {
     if (!(error instanceof McpAccessTokenExpiredError)) throw error;
-    if (input.refreshToken && input.refreshStore && input.config.oauthRefresh?.kind !== 'sealed') {
+    if (input.refreshToken && input.refreshStore) {
       const digest = digestOfRefreshToken(input.refreshToken);
       if (digest) await ignoreRefreshStoreError(input.refreshStore.delete(digest));
     }

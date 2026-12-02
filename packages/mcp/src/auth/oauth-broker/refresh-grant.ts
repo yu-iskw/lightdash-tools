@@ -16,7 +16,6 @@ import type { McpHttpConfig, OAuthRefreshPolicy } from '../../config/load-mcp-co
 import type { IssuedAuthorizationCode } from './pending-store.js';
 import type { RefreshCipherContext } from './refresh-crypto.js';
 import type { ConsumeResult, RefreshStore, RefreshStoreRecord } from './refresh-store.js';
-import type { SealedRefreshClaims } from './sealed-refresh.js';
 
 const REFRESH_PREFIX = 'ldmcpr1';
 const INVALID_REFRESH_TOKEN = 'Invalid refresh token';
@@ -72,13 +71,12 @@ export async function attachRefreshToken(input: {
   nowMs: number;
 }): Promise<AttachRefreshResult> {
   const refresh = input.config.oauthRefresh;
+  if (!refresh || refresh.kind === 'sealed') return { ok: true };
   const upstream = input.issued.lightdashRefreshToken;
-  if (!refresh || refresh.kind === 'sealed' || !upstream) {
-    if (refresh && refresh.kind !== 'sealed' && !upstream) {
-      console.warn(
-        'Lightdash token response did not include a refresh_token; MCP refresh was not issued',
-      );
-    }
+  if (!upstream) {
+    console.warn(
+      'Lightdash token response did not include a refresh_token; MCP refresh was not issued',
+    );
     return { ok: true };
   }
 
@@ -179,19 +177,12 @@ async function handleSealedRefreshTokenGrant(input: {
       access_token: minted.accessToken,
       token_type: 'Bearer',
       expires_in: minted.expiresIn,
-      refresh_token: sealRefreshToken(input.config, resealedClaims(opened, rotated.refresh_token)),
+      refresh_token: sealRefreshToken(input.config, {
+        ...opened,
+        upstreamRefresh: rotated.refresh_token,
+      }),
       scope: opened.scope,
     },
-  };
-}
-
-function resealedClaims(opened: SealedRefreshClaims, upstreamRefresh: string): SealedRefreshClaims {
-  return {
-    upstreamRefresh,
-    clientId: opened.clientId,
-    resource: opened.resource,
-    scope: opened.scope,
-    firstIssuedAtMs: opened.firstIssuedAtMs,
   };
 }
 

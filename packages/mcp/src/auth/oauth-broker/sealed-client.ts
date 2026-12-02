@@ -54,21 +54,15 @@ function isPayload(value: unknown): value is SealedClientPayload {
   );
 }
 
-/** Canonical redirect list so registration order does not change the id contents. */
-function canonicalRedirectUris(redirectUris: readonly string[]): string[] {
-  return [...new Set(redirectUris)].sort();
-}
-
 export function createSealedClientCodec(config: McpHttpConfig): SealedClientCodec {
   return {
     seal(claims: SealedClientClaims): string {
-      const redirectUris = canonicalRedirectUris(claims.redirectUris);
-      if (redirectUris.length === 0) {
+      if (claims.redirectUris.length === 0) {
         throw new Error('At least one redirect URI is required');
       }
       const payload: SealedClientPayload = {
         v: 1,
-        redirectUris,
+        redirectUris: [...claims.redirectUris],
         createdAt: claims.createdAt,
       };
       const iv = randomBytes(IV_BYTES);

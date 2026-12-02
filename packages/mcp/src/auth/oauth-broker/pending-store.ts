@@ -150,12 +150,17 @@ export class InMemoryOAuthBrokerStore implements OAuthBrokerStore {
   /**
    * Registers a public MCP client with exact redirect URIs, or returns undefined
    * when the in-memory client cap is reached (after TTL cleanup).
+   * A sealed id skips that cap. The cap only limits the cache, and the id stays valid after a restart.
    */
   async registerClient(redirectUris: readonly string[]): Promise<RegisteredClient | undefined> {
     this.cleanup();
     const createdAt = Date.now();
     if (this.sealedClients) {
-      return this.registerSealedClient(redirectUris, createdAt);
+      return this.rememberClient({
+        clientId: this.sealedClients.seal({ redirectUris, createdAt }),
+        redirectUris: new Set(redirectUris),
+        createdAt,
+      });
     }
     if (this.clients.size >= this.maxClients) {
       return undefined;
@@ -203,28 +208,6 @@ export class InMemoryOAuthBrokerStore implements OAuthBrokerStore {
       clientId,
       redirectUris: new Set(stored.redirectUris),
       createdAt: stored.createdAt,
-    });
-  }
-
-  /** Sealed registrations stay valid after this process drops its cache. The cap only limits the cache. */
-  private registerSealedClient(
-    redirectUris: readonly string[],
-    createdAt: number,
-  ): RegisteredClient | undefined {
-    const codec = this.sealedClients;
-    if (!codec) return undefined;
-    let clientId: string;
-    try {
-      clientId = codec.seal({ redirectUris, createdAt });
-    } catch (error) {
-      const name = error instanceof Error ? error.name : 'Error';
-      console.error(`OAuth sealed client id failed (${name})`);
-      return undefined;
-    }
-    return this.rememberClient({
-      clientId,
-      redirectUris: new Set(redirectUris),
-      createdAt,
     });
   }
 

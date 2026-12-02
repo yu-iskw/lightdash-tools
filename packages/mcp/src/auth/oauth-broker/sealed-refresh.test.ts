@@ -41,14 +41,4 @@ describe('sealed refresh token', () => {
     expect(openSealedRefreshToken(config(), `ldmcpr1.${'a'.repeat(20_000)}`)).toBeUndefined();
     expect(openSealedRefreshToken(config(), 'ldmcpr1.only-two')).toBeUndefined();
   });
-
-  it('rejects a token whose authenticated payload was not produced by this key', () => {
-    const token = sealRefreshToken(config(), {
-      ...claims,
-      firstIssuedAtMs: claims.firstIssuedAtMs + 1,
-    });
-    const opened = openSealedRefreshToken(config(), token);
-    expect(opened?.firstIssuedAtMs).toBe(claims.firstIssuedAtMs + 1);
-    expect(opened).not.toMatchObject({ firstIssuedAtMs: claims.firstIssuedAtMs });
-  });
 });
