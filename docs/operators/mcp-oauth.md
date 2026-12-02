@@ -32,18 +32,18 @@ Lightdash API
 
 ## Limitations (honest)
 
-| Capability                                                        | Status                                                                                                                                                                                                                                                                                                                                                                |
-| :---------------------------------------------------------------- | :-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Per-user delegated access to Lightdash                            | Supported                                                                                                                                                                                                                                                                                                                                                             |
-| Server-held confidential client + shared callback                 | Supported                                                                                                                                                                                                                                                                                                                                                             |
-| PRM + broker AS metadata                                          | Supported                                                                                                                                                                                                                                                                                                                                                             |
-| RFC 8707 MCP resource / audience binding                          | Supported — broker-issued `ldmcp1.*` bound to exact profile resource                                                                                                                                                                                                                                                                                                  |
-| Reject raw Lightdash bearers as MCP credentials                   | Supported                                                                                                                                                                                                                                                                                                                                                             |
-| Sticky `/oauth/*` (or single replica) during authorize→token      | Required for pending authorizations and authorization codes ([ADR-0019](../adr/0019-mcp-stateless-protocol-core-without-redis-ephemeral-store.md)). Client registrations follow the store ([ADR-0037](../adr/0037-mcp-oauth-optional-refresh-with-pluggable-store.md)) or the sealed client id ([ADR-0038](../adr/0038-mcp-oauth-sealed-refresh-without-a-store.md)). |
-| Stateless profile MCP requests after token issuance               | Supported — any replica sharing the OAuth client secret                                                                                                                                                                                                                                                                                                               |
-| Optional refresh across access-token expiry                       | Supported when `LIGHTDASH_TOOLS_OAUTH_STORE` is `sealed` ([ADR-0038](../adr/0038-mcp-oauth-sealed-refresh-without-a-store.md)) or `postgres` / `redis` / `firestore` ([ADR-0037](../adr/0037-mcp-oauth-optional-refresh-with-pluggable-store.md))                                                                                                                     |
-| Per-client consent UI before Lightdash redirect (confused deputy) | **Not implemented** — see threat model                                                                                                                                                                                                                                                                                                                                |
-| Per-token MCP revocation store                                    | **Not implemented** — expiry / client-secret rotation / upstream revoke                                                                                                                                                                                                                                                                                               |
+| Capability                                                        | Status                                                                                                                                                                                                                                                                                           |
+| :---------------------------------------------------------------- | :----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Per-user delegated access to Lightdash                            | Supported                                                                                                                                                                                                                                                                                        |
+| Server-held confidential client + shared callback                 | Supported                                                                                                                                                                                                                                                                                        |
+| PRM + broker AS metadata                                          | Supported                                                                                                                                                                                                                                                                                        |
+| RFC 8707 MCP resource / audience binding                          | Supported — broker-issued `ldmcp1.*` bound to exact profile resource                                                                                                                                                                                                                             |
+| Reject raw Lightdash bearers as MCP credentials                   | Supported                                                                                                                                                                                                                                                                                        |
+| Sticky `/oauth/*` (or single replica) during authorize→token      | Required for pending authorizations and authorization codes ([ADR-0019](../adr/0019-mcp-stateless-protocol-core-without-redis-ephemeral-store.md)). Client registrations follow the OAuth store when it is enabled ([ADR-0037](../adr/0037-mcp-oauth-optional-refresh-with-pluggable-store.md)). |
+| Stateless profile MCP requests after token issuance               | Supported — any replica sharing the OAuth client secret                                                                                                                                                                                                                                          |
+| Optional refresh across access-token expiry                       | Supported when `LIGHTDASH_TOOLS_OAUTH_STORE` is set ([ADR-0037](../adr/0037-mcp-oauth-optional-refresh-with-pluggable-store.md))                                                                                                                                                                 |
+| Per-client consent UI before Lightdash redirect (confused deputy) | **Not implemented** — see threat model                                                                                                                                                                                                                                                           |
+| Per-token MCP revocation store                                    | **Not implemented** — expiry / client-secret rotation / upstream revoke                                                                                                                                                                                                                          |
 
 Authorization in practice: Lightdash RBAC + profile `tools` mounts (ADR-0006 / ADR-0022) + optional `X-Lightdash-Project` pin and/or `LIGHTDASH_TOOLS_ALLOWED_PROJECT_UUIDS` ([ADR-0008](../adr/0008-mcp-request-scope-and-hardening.md)).
 
@@ -71,20 +71,7 @@ npx @lightdash-tools/mcp http
 
 Unset, the broker does not store refresh tokens. MCP clients sign in again when `ldmcp1.*` expires.
 
-To keep a session across that expiry, set `LIGHTDASH_TOOLS_OAUTH_STORE`. The Lightdash OAuth client must include the `refresh_token` grant. The broker then returns an `ldmcpr1.*` refresh token. The resource server does not change: an expired access token is still HTTP 401, and the client refreshes at `/oauth/token`.
-
-### Sealed mode
-
-No database. The Lightdash refresh token is sealed into the MCP refresh token with a key derived from `LIGHTDASH_TOOLS_OAUTH_CLIENT_SECRET`. Dynamic client ids (`ldmcpc1.*`) survive a process restart. Pending authorizations and authorization codes stay in memory, so keep one instance or sticky `/oauth/*`.
-
-```bash
-export LIGHTDASH_TOOLS_OAUTH_STORE="sealed"
-export LIGHTDASH_TOOLS_MCP_MAX_SESSION_SECONDS="604800" # 7 days; required; no default
-```
-
-A rotated sealed token is not single-use on this server. Lightdash rejects a reused upstream refresh token. For a plain OAuth client that rejection does not revoke the rotated token, so a stolen copy can keep the session until the cap. Use a short cap unless you have confirmed family revocation. Rotating the OAuth client secret ends sealed sessions. Details: [ADR-0038](../adr/0038-mcp-oauth-sealed-refresh-without-a-store.md).
-
-### Store mode
+To keep a session across that expiry, set a store. The Lightdash OAuth client must include the `refresh_token` grant. The broker then returns an `ldmcpr1.*` refresh token. The resource server does not change: an expired access token is still HTTP 401, and the client refreshes at `/oauth/token`.
 
 One family, one rotation:
 
@@ -93,8 +80,6 @@ One family, one rotation:
 Blue is a usable session, including after the access token expires. Yellow means the absolute session cap has passed and the handle is still stored. Purple is a refresh in flight. Teal is the one new handle after Lightdash rotates. Pink means stop: the handle was deleted, or the family was revoked.
 
 A store outage or a wrong `resource` leaves the client signed in, so those steps are not separate arrows. Presenting the same handle again, or refreshing after the session cap, revokes the family. A stored row that does not authenticate is deleted and does not revoke anyone else's family. A crash, an upstream rejection, or a failed store of the rotated token deletes the held handle and requires a new sign-in. Lightdash being down releases the handle.
-
-Postgres, Redis, or Firestore keep single-use handles. Replaying a consumed handle revokes that MCP family ([ADR-0037](../adr/0037-mcp-oauth-optional-refresh-with-pluggable-store.md)).
 
 ```bash
 export LIGHTDASH_TOOLS_OAUTH_STORE="firestore" # postgres | redis | firestore
@@ -108,7 +93,7 @@ export LIGHTDASH_TOOLS_OAUTH_STORE_FIRESTORE_PROJECT="my-gcp-project"
 # export LIGHTDASH_TOOLS_OAUTH_STORE_REDIS_URL="redis://..."
 ```
 
-Startup fails if `sealed` is set without the max session, and if `postgres`, `redis`, or `firestore` is set without the key, the max session, or the matching connection setting. `LIGHTDASH_TOOLS_MCP_STORE` and `LIGHTDASH_TOOLS_MCP_REDIS_URL` stay rejected.
+Startup fails if the store is set and the key, the max session, or the matching connection setting is missing. `LIGHTDASH_TOOLS_MCP_STORE` and `LIGHTDASH_TOOLS_MCP_REDIS_URL` stay rejected.
 
 ### Local Compose
 

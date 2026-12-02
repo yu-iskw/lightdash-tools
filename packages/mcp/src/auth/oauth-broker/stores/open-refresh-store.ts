@@ -8,7 +8,7 @@ import type { RefreshStore } from '../refresh-store.js';
 /** Opens the configured refresh store. Returns undefined when refresh is off. */
 export async function openRefreshStore(config: McpHttpConfig): Promise<RefreshStore | undefined> {
   const refresh = config.oauthRefresh;
-  if (!refresh || refresh.kind === 'sealed') return undefined;
+  if (!refresh) return undefined;
 
   switch (refresh.kind) {
     case 'postgres':
