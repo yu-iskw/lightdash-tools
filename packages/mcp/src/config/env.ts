@@ -37,6 +37,23 @@ export const ENV_LIGHTDASH_TOOLS_MCP_TOKEN_VALIDATION_CACHE_TTL_MS =
 /** Lightdash OAuth application credentials (server-held confidential client). */
 export const ENV_LIGHTDASH_TOOLS_OAUTH_CLIENT_ID = 'LIGHTDASH_TOOLS_OAUTH_CLIENT_ID';
 export const ENV_LIGHTDASH_TOOLS_OAUTH_CLIENT_SECRET = 'LIGHTDASH_TOOLS_OAUTH_CLIENT_SECRET';
+/**
+ * Optional refresh store (ADR-0037): `postgres` | `redis` | `firestore`.
+ * Unset keeps refresh off. Distinct from the obsolete `LIGHTDASH_TOOLS_MCP_STORE`.
+ */
+export const ENV_LIGHTDASH_TOOLS_OAUTH_STORE = 'LIGHTDASH_TOOLS_OAUTH_STORE';
+/** Base64-encoded 32-byte AES key for refresh tokens at rest. Required when the store is set. */
+export const ENV_LIGHTDASH_TOOLS_OAUTH_STORE_KEY = 'LIGHTDASH_TOOLS_OAUTH_STORE_KEY';
+/** Absolute MCP session cap in seconds. Required when the store is set. No default. */
+export const ENV_LIGHTDASH_TOOLS_MCP_MAX_SESSION_SECONDS =
+  'LIGHTDASH_TOOLS_MCP_MAX_SESSION_SECONDS';
+export const ENV_LIGHTDASH_TOOLS_OAUTH_STORE_POSTGRES_URL =
+  'LIGHTDASH_TOOLS_OAUTH_STORE_POSTGRES_URL';
+export const ENV_LIGHTDASH_TOOLS_OAUTH_STORE_REDIS_URL = 'LIGHTDASH_TOOLS_OAUTH_STORE_REDIS_URL';
+export const ENV_LIGHTDASH_TOOLS_OAUTH_STORE_FIRESTORE_PROJECT =
+  'LIGHTDASH_TOOLS_OAUTH_STORE_FIRESTORE_PROJECT';
+export const ENV_LIGHTDASH_TOOLS_OAUTH_STORE_FIRESTORE_COLLECTION =
+  'LIGHTDASH_TOOLS_OAUTH_STORE_FIRESTORE_COLLECTION';
 
 /** Obsolete — rejected at startup (ADR-0019 removed Redis store; others are legacy auth flags). */
 export const ENV_LIGHTDASH_TOOLS_MCP_STORE = 'LIGHTDASH_TOOLS_MCP_STORE';

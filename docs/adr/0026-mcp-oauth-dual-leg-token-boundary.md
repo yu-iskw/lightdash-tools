@@ -8,6 +8,8 @@ Accepted
 
 Amended by [27. Extra invoke origins advertise host-aware OAuth metadata](0027-mcp-oauth-extra-invoke-origins.md)
 
+Partially superseded by [37. MCP OAuth optional refresh with pluggable server-side store](0037-mcp-oauth-optional-refresh-with-pluggable-store.md): the "refresh token is not persisted" rule no longer holds when refresh is enabled. Client registration records follow that store when it is enabled. Authorization codes stay process-local.
+
 Amends [7. MCP HTTP transport, OAuth broker, SDK v2](0007-mcp-http-transport-auth-modes-sdk-v2.md)
 
 ## Context

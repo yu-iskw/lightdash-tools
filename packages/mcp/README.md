@@ -81,7 +81,7 @@ HTTP process probes (unauthenticated, not MCP tools; always mounted even when `L
 - Hosted OAuth (Cursor URL-only): [docs/operators/cursor-claude.md](../../docs/operators/cursor-claude.md)
 - Operator guide: [docs/operators/mcp-oauth.md](../../docs/operators/mcp-oauth.md)
 
-Local Compose smoke: `docker compose -f docker-compose.dev.yml up --build` → `http://localhost:8080/semantic-layer/v1/mcp` (Compose healthcheck is `GET /health/live`).
+Local Compose smoke: `docker compose -f docker-compose.dev.yml up --build` → `http://localhost:8080/semantic-layer/v1/mcp` (Compose healthcheck is `GET /health/live`). Optional refresh stores use profiles `postgres`, `redis`, or `firestore` ([Local Compose](../../docs/operators/mcp-oauth.md#local-compose)).
 
 ## Configuration
 
@@ -212,7 +212,7 @@ Project-scoped discovery, metadata, bounded `run_chart` / `run_dashboard_tile`, 
 
 ### `content-developer`
 
-Author charts (as-code) and dashboards behind preview → `confirm_preview` → apply with HMAC `previewToken`. No warehouse execution or hard delete. Server name: `lightdash-mcp-cdev`.
+Author charts (as-code) and dashboards behind preview → `confirm_preview` → apply with HMAC `previewToken`. No warehouse execution or hard delete. Server name: `lightdash-mcp-cdev`. Five rename tools repair a missing field or model behind the same gate with `resourceKind` `rename`. They are `list_rename_fields`, `preview_rename`, `rename_chart`, `rename_dashboard_filter`, and `rename_project` (ADR-0036).
 
 ### `content-governance`
 

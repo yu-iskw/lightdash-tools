@@ -1,4 +1,4 @@
-# 36. MCP playbooks exported as Skills (SEP-2640)
+# 39. MCP playbooks exported as Skills (SEP-2640)
 
 Date: 2026-12-03
 

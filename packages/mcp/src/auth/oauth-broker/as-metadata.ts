@@ -14,6 +14,10 @@ export interface AuthorizationServerMetadata {
   scopes_supported: string[];
 }
 
+export function brokerGrantTypes(config: McpHttpConfig): string[] {
+  return config.oauthRefresh ? ['authorization_code', 'refresh_token'] : ['authorization_code'];
+}
+
 /**
  * RFC 8414 metadata for the MCP-hosted OAuth broker (issuer = PUBLIC_URL).
  * On an extra invoke origin, token/DCR URLs move to that origin; issuer and
@@ -30,7 +34,7 @@ export function buildBrokerAuthorizationServerMetadata(
     token_endpoint: `${tokenOrigin}${OAUTH_TOKEN_PATH}`,
     registration_endpoint: `${tokenOrigin}${OAUTH_REGISTER_PATH}`,
     response_types_supported: ['code'],
-    grant_types_supported: ['authorization_code'],
+    grant_types_supported: brokerGrantTypes(config),
     code_challenge_methods_supported: ['S256'],
     token_endpoint_auth_methods_supported: ['none'],
     scopes_supported: config.scopesSupported,

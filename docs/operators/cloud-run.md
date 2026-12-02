@@ -7,7 +7,7 @@ Deploy `@lightdash-tools/mcp` on Google Cloud Run with the OAuth broker. OAuth m
 Build from the monorepo root (prefer `packages/mcp/Dockerfile`). Example:
 
 ```dockerfile
-FROM node:24-slim
+FROM node:24.22.1-slim
 
 WORKDIR /app
 
@@ -116,7 +116,7 @@ Grant the sink writer identity permission on the destination bucket after create
 - OAuth identity + Lightdash RBAC
 - `LIGHTDASH_TOOLS_ALLOWED_PROJECT_UUIDS` process ceiling for shared services
 - Optional `X-Lightdash-Project` pin
-- Sessionless HTTP (ADR-0019): sticky `/oauth/*` or single replica for in-memory OAuth broker pending state (profile MCP paths scale horizontally via `createMcpHandler`)
+- Sessionless HTTP (ADR-0019): sticky `/oauth/*` or single replica for in-memory OAuth broker pending state and authorization codes. Client registrations follow the OAuth store when it is enabled (profile MCP paths scale horizontally via `createMcpHandler`)
 
 ## Deploy example
 

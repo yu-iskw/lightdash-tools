@@ -11,11 +11,15 @@ import {
   MCP_AUTH_MODE_SHARED_KEY,
 } from '../auth/auth-mode.js';
 import { resourceOriginForRequest } from '../auth/oauth-broker/invoke-origins.js';
+import { InMemoryOAuthBrokerStore } from '../auth/oauth-broker/pending-store.js';
 import {
   createOAuthBroker,
   isOAuthBrokerPath,
   type OAuthBroker,
 } from '../auth/oauth-broker/routes.js';
+import { createSealedClientCodec } from '../auth/oauth-broker/sealed-client.js';
+import { openClientDirectory } from '../auth/oauth-broker/stores/open-client-directory.js';
+import { openRefreshStore } from '../auth/oauth-broker/stores/open-refresh-store.js';
 import { createOAuthBearerProvider } from '../auth/providers/bearer-context-provider.js';
 import { EnvContextProvider } from '../auth/providers/env-context-provider.js';
 import { assertHttpSignedStateKeyConfigured } from '../auth/request-state-key.js';
@@ -302,6 +306,11 @@ export async function createStreamableHttpServer(
   let httpConfig = inputConfig;
 
   let oauthBroker: OAuthBroker | undefined;
+  const refreshStore = await openRefreshStore(inputConfig);
+  const clientDirectory = await openClientDirectory(inputConfig).catch(async (error: unknown) => {
+    await refreshStore?.close?.().catch(() => undefined);
+    throw error;
+  });
 
   const mcpHttpHandler = createProcessMcpHttpHandler();
   const mcpNodeHandler = toNodeHandler(mcpHttpHandler, { onerror: reportMcpHttpError });
@@ -315,14 +324,26 @@ export async function createStreamableHttpServer(
     });
   });
 
-  await listen(server, inputConfig.port, inputConfig.host);
+  try {
+    await listen(server, inputConfig.port, inputConfig.host);
+  } catch (error) {
+    await refreshStore?.close?.().catch(() => undefined);
+    await clientDirectory?.close?.().catch(() => undefined);
+    throw error;
+  }
 
   const address = server.address();
   const port = typeof address === 'object' && address !== null ? address.port : inputConfig.port;
   httpConfig = resolveHttpConfig(inputConfig, port);
   const baseUrl = httpConfig.publicUrl ?? `http://${resolveListenHost(httpConfig.host)}:${port}`;
   if (httpConfig.authMode === MCP_AUTH_MODE_LIGHTDASH_OAUTH) {
-    oauthBroker = createOAuthBroker(httpConfig);
+    const brokerStore =
+      httpConfig.oauthRefresh?.kind === 'sealed'
+        ? new InMemoryOAuthBrokerStore({ sealedClients: createSealedClientCodec(httpConfig) })
+        : clientDirectory
+          ? new InMemoryOAuthBrokerStore({ clientDirectory })
+          : undefined;
+    oauthBroker = createOAuthBroker(httpConfig, brokerStore, refreshStore);
   }
 
   return {
@@ -330,14 +351,20 @@ export async function createStreamableHttpServer(
     baseUrl,
     config: httpConfig,
     close: async () => {
-      await mcpHttpHandler.close().catch((err) => {
-        reportMcpHttpError(err);
-      });
       await new Promise<void>((resolve, reject) => {
         server.close((err) => {
           if (err) reject(err);
           else resolve();
         });
+      });
+      await mcpHttpHandler.close().catch((err) => {
+        reportMcpHttpError(err);
+      });
+      await refreshStore?.close?.().catch((err: unknown) => {
+        reportMcpHttpError(err);
+      });
+      await clientDirectory?.close?.().catch((err: unknown) => {
+        reportMcpHttpError(err);
       });
     },
   };
