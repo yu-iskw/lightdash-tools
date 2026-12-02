@@ -148,6 +148,7 @@ Additional specialized skills are documented in `CLAUDE.md`.
 ## Common Gotchas
 
 - Use `pnpm` only (not npm/yarn). Enable Corepack if `pnpm` is missing.
+- pnpm version drift: a global pnpm newer than the `packageManager` pin rewrites `packageManager` and re-resolves unrelated deps and the lockfile. Run installs as `npx -y pnpm@11.5.3 …` and check `git status` for unrelated manifest or lock changes. If pnpm prints "Already up to date" but the lock lacks your edit, delete `node_modules/.pnpm-workspace-state-v1.json` and rerun.
 - Corepack: if you invoke commands via `corepack pnpm ...`, run `corepack enable` before repo scripts that shell out to nested `pnpm` (for example `pnpm build`), or those nested calls fail with `pnpm: not found`.
 - Trunk: `@trunkio/launcher` + `pnpm trunk:install`; restricted network → `pnpm lint:eslint` / `format:eslint` / `format:prettier`.
 - pnpm v11: `overrides` live in `pnpm-workspace.yaml`; keep lockfile committed; `packageManager` is `pnpm@11.5.3`. Use exact pins (or `~`) for security bumps — `>=x.y.z` can pull the next major. `pnpm audit --fix` can rewrite an importer specifier and break `--frozen-lockfile`; that install is the gate, not a custom lockfile parser.

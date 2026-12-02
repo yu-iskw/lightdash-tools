@@ -1,7 +1,7 @@
 /**
  * MRTR / elicitation contract for soft-delete (ADR-0015).
  *
- * @modelcontextprotocol/server@2.0.0 ships 2025-era protocol versions by default.
+ * @modelcontextprotocol/server (2.0.0 and 2.4.0) ships 2025-era protocol versions by default.
  * Handlers still return `inputRequired(...)`; on 2025 connections the SDK legacy
  * shim turns that into a server→client `elicitation/create`, then re-enters the
  * handler with `inputResponses` + echoed `requestState`.

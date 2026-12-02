@@ -20,7 +20,7 @@ function elicitationSupportsForm(elicitation: ElicitationCapability): boolean {
  * True when the client declared form elicitation.
  *
  * - 2026-07-28: prefer per-request envelope under CLIENT_CAPABILITIES_META_KEY.
- * - 2025-era (current @modelcontextprotocol/server@2.0.0 default): fall back to
+ * - 2025-era (the @modelcontextprotocol/server default, unchanged in 2.4.0): fall back to
  *   initialize-declared capabilities from `Server.getClientCapabilities()`.
  * Empty `elicitation: {}` is equivalent to form-only support per the spec.
  */
