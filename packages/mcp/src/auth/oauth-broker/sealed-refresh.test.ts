@@ -36,8 +36,12 @@ describe('sealed refresh token', () => {
     const token = sealRefreshToken(config(), claims);
     expect(openSealedRefreshToken(config('other-secret'), token)).toBeUndefined();
 
-    const flipped = `${token.slice(0, -1)}${token.endsWith('a') ? 'b' : 'a'}`;
-    expect(openSealedRefreshToken(config(), flipped)).toBeUndefined();
+    // Flip a ciphertext character. The tag's final character can be unused padding
+    // bits and still decode to the same bytes (see mcp-access-token.test.ts).
+    const parts = token.split('.');
+    const ciphertext = parts[2] ?? '';
+    parts[2] = `${ciphertext.slice(0, 4)}${ciphertext[4] === 'A' ? 'B' : 'A'}${ciphertext.slice(5)}`;
+    expect(openSealedRefreshToken(config(), parts.join('.'))).toBeUndefined();
     expect(openSealedRefreshToken(config(), `ldmcpr1.${'a'.repeat(20_000)}`)).toBeUndefined();
     expect(openSealedRefreshToken(config(), 'ldmcpr1.only-two')).toBeUndefined();
   });
