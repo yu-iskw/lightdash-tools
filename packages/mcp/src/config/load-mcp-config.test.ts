@@ -438,23 +438,6 @@ describe('loadMcpHttpConfig', () => {
     expect(config.allowedOrigins).toEqual([]);
   });
 
-  it('loads sealed refresh without a store key or connection', () => {
-    setOAuthCreds();
-    process.env[ENV_LIGHTDASH_TOOLS_OAUTH_STORE] = 'sealed';
-    expect(() => loadMcpHttpConfig()).toThrow(ENV_LIGHTDASH_TOOLS_MCP_MAX_SESSION_SECONDS);
-
-    process.env[ENV_LIGHTDASH_TOOLS_MCP_MAX_SESSION_SECONDS] = '604800';
-    const config = loadMcpHttpConfig();
-    expect(config.oauthRefresh).toEqual({ kind: 'sealed', maxSessionSeconds: 604800 });
-  });
-
-  it('rejects an unknown refresh store kind', () => {
-    setOAuthCreds();
-    process.env[ENV_LIGHTDASH_TOOLS_OAUTH_STORE] = 'memory';
-    process.env[ENV_LIGHTDASH_TOOLS_MCP_MAX_SESSION_SECONDS] = '60';
-    expect(() => loadMcpHttpConfig()).toThrow('sealed, postgres, redis, or firestore');
-  });
-
   it('leaves refresh disabled when the store env is unset', () => {
     setOAuthCreds();
     const config = loadMcpHttpConfig();

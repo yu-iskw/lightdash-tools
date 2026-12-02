@@ -197,13 +197,8 @@ export interface OAuthRefreshPolicy {
   maxSessionSeconds: number;
 }
 
-/**
- * Opt-in refresh (ADR-0037 store, ADR-0038 sealed).
- * Absent when `LIGHTDASH_TOOLS_OAUTH_STORE` is unset.
- * `sealed` keeps the upstream refresh token inside the MCP refresh token.
- */
+/** Opt-in refresh persistence (ADR-0037). Absent when `LIGHTDASH_TOOLS_OAUTH_STORE` is unset. */
 export type OAuthRefreshConfig =
-  | { kind: 'sealed'; maxSessionSeconds: number }
   | (OAuthRefreshPolicy & {
       kind: 'firestore';
       firestoreProjectId: string;
@@ -231,7 +226,7 @@ export interface McpHttpConfig {
   oauthClientId?: string;
   /** Server-held Lightdash OAuth application client secret (broker mode). */
   oauthClientSecret?: SecretString;
-  /** Set when optional refresh is enabled (a store, or sealed tokens). */
+  /** Set only when optional refresh storage is enabled. */
   oauthRefresh?: OAuthRefreshConfig;
   allowedOrigins: string[];
   maxBodyBytes: number;
@@ -445,13 +440,8 @@ function resolveOAuthRefresh(
   if (authMode !== MCP_AUTH_MODE_LIGHTDASH_OAUTH) {
     throw new Error(`${ENV_LIGHTDASH_TOOLS_OAUTH_STORE} requires hosted OAuth credentials`);
   }
-  if (kindRaw === 'sealed') {
-    return { kind: 'sealed', maxSessionSeconds: readMaxSessionSeconds(env) };
-  }
   if (!isOAuthRefreshStoreKind(kindRaw)) {
-    throw new Error(
-      `${ENV_LIGHTDASH_TOOLS_OAUTH_STORE} must be sealed, postgres, redis, or firestore`,
-    );
+    throw new Error(`${ENV_LIGHTDASH_TOOLS_OAUTH_STORE} must be postgres, redis, or firestore`);
   }
 
   const keyRaw = requireRefreshEnv(ENV_LIGHTDASH_TOOLS_OAUTH_STORE_KEY, env);
@@ -461,11 +451,6 @@ function resolveOAuthRefresh(
     throw new Error(`${ENV_LIGHTDASH_TOOLS_OAUTH_STORE_KEY} must be a base64-encoded 32-byte key`);
   }
 
-  const maxSessionSeconds = readMaxSessionSeconds(env);
-  return refreshConfigForKind(kindRaw, { key: new SecretString(keyRaw), maxSessionSeconds }, env);
-}
-
-function readMaxSessionSeconds(env: NodeJS.ProcessEnv): number {
   const maxRaw = requireRefreshEnv(ENV_LIGHTDASH_TOOLS_MCP_MAX_SESSION_SECONDS, env);
   const maxSessionSeconds = parsePositiveIntegerEnv(
     ENV_LIGHTDASH_TOOLS_MCP_MAX_SESSION_SECONDS,
@@ -478,7 +463,8 @@ function readMaxSessionSeconds(env: NodeJS.ProcessEnv): number {
   ) {
     throw new Error(`${ENV_LIGHTDASH_TOOLS_MCP_MAX_SESSION_SECONDS} must be a positive integer`);
   }
-  return maxSessionSeconds;
+
+  return refreshConfigForKind(kindRaw, { key: new SecretString(keyRaw), maxSessionSeconds }, env);
 }
 
 function refreshConfigForKind(
