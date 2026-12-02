@@ -1,0 +1,3 @@
+## [0.26.0] - 2026-12-02
+### Features
+* Add sealed OAuth refresh so sessions and dynamic client registrations survive a restart without a database
