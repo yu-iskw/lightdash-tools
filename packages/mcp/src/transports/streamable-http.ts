@@ -17,6 +17,7 @@ import {
   isOAuthBrokerPath,
   type OAuthBroker,
 } from '../auth/oauth-broker/routes.js';
+import { createSealedClientCodec } from '../auth/oauth-broker/sealed-client.js';
 import { openClientDirectory } from '../auth/oauth-broker/stores/open-client-directory.js';
 import { openRefreshStore } from '../auth/oauth-broker/stores/open-refresh-store.js';
 import { createOAuthBearerProvider } from '../auth/providers/bearer-context-provider.js';
@@ -336,9 +337,12 @@ export async function createStreamableHttpServer(
   httpConfig = resolveHttpConfig(inputConfig, port);
   const baseUrl = httpConfig.publicUrl ?? `http://${resolveListenHost(httpConfig.host)}:${port}`;
   if (httpConfig.authMode === MCP_AUTH_MODE_LIGHTDASH_OAUTH) {
-    const brokerStore = clientDirectory
-      ? new InMemoryOAuthBrokerStore({ clientDirectory })
-      : undefined;
+    const brokerStore =
+      httpConfig.oauthRefresh?.kind === 'sealed'
+        ? new InMemoryOAuthBrokerStore({ sealedClients: createSealedClientCodec(httpConfig) })
+        : clientDirectory
+          ? new InMemoryOAuthBrokerStore({ clientDirectory })
+          : undefined;
     oauthBroker = createOAuthBroker(httpConfig, brokerStore, refreshStore);
   }
 

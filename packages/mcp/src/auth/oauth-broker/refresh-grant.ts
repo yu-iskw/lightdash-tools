@@ -10,13 +10,17 @@ import {
 import { McpAccessTokenExpiredError, mintMcpAccessToken } from './mcp-access-token.js';
 import { decryptRefreshToken, encryptRefreshToken, RefreshCryptoError } from './refresh-crypto.js';
 import { ignoreRefreshStoreError, RefreshStoreError, sessionEndMs } from './refresh-store.js';
+import { openSealedRefreshToken, sealRefreshToken } from './sealed-refresh.js';
 
 import type { McpHttpConfig, OAuthRefreshPolicy } from '../../config/load-mcp-config.js';
 import type { IssuedAuthorizationCode } from './pending-store.js';
 import type { RefreshCipherContext } from './refresh-crypto.js';
 import type { ConsumeResult, RefreshStore, RefreshStoreRecord } from './refresh-store.js';
+import type { SealedRefreshClaims } from './sealed-refresh.js';
 
 const REFRESH_PREFIX = 'ldmcpr1';
+const INVALID_REFRESH_TOKEN = 'Invalid refresh token';
+const REFRESH_STORE_UNAVAILABLE = 'Refresh store is unavailable';
 
 export interface TokenErrorResult {
   status: number;
@@ -69,8 +73,8 @@ export async function attachRefreshToken(input: {
 }): Promise<AttachRefreshResult> {
   const refresh = input.config.oauthRefresh;
   const upstream = input.issued.lightdashRefreshToken;
-  if (!refresh || !upstream) {
-    if (refresh && !upstream) {
+  if (!refresh || refresh.kind === 'sealed' || !upstream) {
+    if (refresh && refresh.kind !== 'sealed' && !upstream) {
       console.warn(
         'Lightdash token response did not include a refresh_token; MCP refresh was not issued',
       );
@@ -96,6 +100,101 @@ export async function attachRefreshToken(input: {
   return { ok: true, refreshToken: minted.token };
 }
 
+/** Seals the upstream refresh token into the MCP refresh token. No store write. */
+export function attachSealedRefreshToken(input: {
+  config: McpHttpConfig;
+  issued: IssuedAuthorizationCode;
+  nowMs: number;
+}): AttachRefreshResult {
+  const refresh = input.config.oauthRefresh;
+  if (!refresh || refresh.kind !== 'sealed') return { ok: true };
+  const upstream = input.issued.lightdashRefreshToken;
+  if (!upstream) {
+    console.warn(
+      'Lightdash token response did not include a refresh_token; MCP refresh was not issued',
+    );
+    return { ok: true };
+  }
+  return {
+    ok: true,
+    refreshToken: sealRefreshToken(input.config, {
+      upstreamRefresh: upstream,
+      clientId: input.issued.clientId,
+      resource: input.issued.resource,
+      scope: input.issued.scope,
+      firstIssuedAtMs: input.nowMs,
+    }),
+  };
+}
+
+async function handleSealedRefreshTokenGrant(input: {
+  config: McpHttpConfig;
+  refresh: { maxSessionSeconds: number };
+  refreshToken: string;
+  resource?: string;
+  clientId?: string;
+  isResourceAllowed?: (resource: string) => boolean;
+  nowMs: number;
+}): Promise<TokenEndpointResult> {
+  const opened = openSealedRefreshToken(input.config, input.refreshToken);
+  if (!opened) return invalidGrant(INVALID_REFRESH_TOKEN);
+
+  const mismatch = mismatchReason(opened, {
+    resource: input.resource,
+    clientId: input.clientId,
+    isResourceAllowed: input.isResourceAllowed,
+  });
+  if (mismatch !== undefined) return invalidGrant(mismatch);
+  if (input.nowMs > sessionEndMs(opened.firstIssuedAtMs, input.refresh.maxSessionSeconds)) {
+    return invalidGrant('Session expired. Log in again.');
+  }
+
+  let rotated: RotatedUpstream;
+  try {
+    rotated = await refreshLightdashAccessToken(input.config, opened.upstreamRefresh);
+  } catch (error) {
+    if (isRetryableLightdashTokenError(error)) {
+      return unavailable('Upstream token refresh is unavailable');
+    }
+    if (error instanceof LightdashTokenRequestError) {
+      return invalidGrant('Upstream refresh was rejected');
+    }
+    throw error;
+  }
+  if (!rotated.refresh_token) {
+    return invalidGrant('Upstream refresh did not rotate the refresh token');
+  }
+
+  const minted = mintRotatedAccessToken(
+    { config: input.config, record: opened, refresh: input.refresh, nowMs: input.nowMs },
+    rotated,
+  );
+  if (!minted) {
+    return invalidGrant('Upstream Lightdash credential expired before broker token issuance');
+  }
+
+  return {
+    status: 200,
+    body: {
+      access_token: minted.accessToken,
+      token_type: 'Bearer',
+      expires_in: minted.expiresIn,
+      refresh_token: sealRefreshToken(input.config, resealedClaims(opened, rotated.refresh_token)),
+      scope: opened.scope,
+    },
+  };
+}
+
+function resealedClaims(opened: SealedRefreshClaims, upstreamRefresh: string): SealedRefreshClaims {
+  return {
+    upstreamRefresh,
+    clientId: opened.clientId,
+    resource: opened.resource,
+    scope: opened.scope,
+    firstIssuedAtMs: opened.firstIssuedAtMs,
+  };
+}
+
 /** Refresh-grant handler. `resource` is already canonical and allowed. */
 interface RefreshGrantMatcher {
   resource?: string;
@@ -105,7 +204,7 @@ interface RefreshGrantMatcher {
 
 export async function handleRefreshTokenGrant(input: {
   config: McpHttpConfig;
-  refreshStore: RefreshStore;
+  refreshStore?: RefreshStore;
   refreshToken: string;
   resource?: string;
   clientId?: string;
@@ -115,10 +214,23 @@ export async function handleRefreshTokenGrant(input: {
   const refresh = input.config.oauthRefresh;
   if (!refresh) return unsupportedGrantType();
 
-  const digest = digestOfRefreshToken(input.refreshToken);
-  if (!digest) return invalidGrant('Invalid refresh token');
-
   const nowMs = input.nowMs ?? Date.now();
+  if (refresh.kind === 'sealed') {
+    return handleSealedRefreshTokenGrant({
+      config: input.config,
+      refresh,
+      refreshToken: input.refreshToken,
+      resource: input.resource,
+      clientId: input.clientId,
+      isResourceAllowed: input.isResourceAllowed,
+      nowMs,
+    });
+  }
+  if (!input.refreshStore) return unavailable(REFRESH_STORE_UNAVAILABLE);
+
+  const digest = digestOfRefreshToken(input.refreshToken);
+  if (!digest) return invalidGrant(INVALID_REFRESH_TOKEN);
+
   const taken = await takeUsableRecord(
     input.refreshStore,
     digest,
@@ -143,7 +255,7 @@ export async function handleRefreshTokenGrant(input: {
 }
 
 function mismatchReason(
-  record: RefreshStoreRecord,
+  record: { clientId: string; resource: string },
   match: RefreshGrantMatcher,
 ): string | undefined {
   if (match.clientId !== undefined && record.clientId !== match.clientId) {
@@ -170,7 +282,7 @@ async function takeUsableRecord(
   nowMs: number,
 ): Promise<Step<{ record: RefreshStoreRecord; upstreamRefresh: string }>> {
   const consumed = await consumeOrUnavailable(store, digest);
-  if (!consumed) return stop(unavailable('Refresh store is unavailable'));
+  if (!consumed) return stop(unavailable(REFRESH_STORE_UNAVAILABLE));
   if (consumed.status === 'missing') return stop(invalidGrant('Invalid or expired refresh token'));
 
   const record = consumed.record;
@@ -178,7 +290,7 @@ async function takeUsableRecord(
   if (upstreamRefresh === undefined) {
     console.warn('OAuth refresh token could not be decrypted');
     await ignoreRefreshStoreError(store.delete(digest));
-    return stop(invalidGrant('Invalid refresh token'));
+    return stop(invalidGrant(INVALID_REFRESH_TOKEN));
   }
   if (consumed.status === 'reused') {
     return revokeAndReject(
@@ -266,7 +378,7 @@ async function rotateRefreshGrant(input: {
 export function cappedExpiryMs(
   nowMs: number,
   firstIssuedAtMs: number,
-  refresh: OAuthRefreshPolicy,
+  refresh: { maxSessionSeconds: number },
   upstreamExpiresIn: number | undefined,
 ): number {
   const upstreamEnd = nowMs + (upstreamExpiresIn ?? 3600) * 1000;
@@ -309,8 +421,13 @@ async function refreshUpstream(
 function mintRotatedAccessToken(
   input: {
     config: McpHttpConfig;
-    record: RefreshStoreRecord;
-    refresh: OAuthRefreshPolicy;
+    record: {
+      clientId: string;
+      resource: string;
+      scope?: string;
+      firstIssuedAtMs: number;
+    };
+    refresh: { maxSessionSeconds: number };
     nowMs: number;
   },
   rotated: { access_token: string; expires_in?: number },
@@ -442,8 +559,7 @@ async function revokeAndReject(
   try {
     await store.revokeFamily(familyId);
   } catch (error) {
-    if (error instanceof RefreshStoreError)
-      return stop(unavailable('Refresh store is unavailable'));
+    if (error instanceof RefreshStoreError) return stop(unavailable(REFRESH_STORE_UNAVAILABLE));
     throw error;
   }
   return stop(invalidGrant(description));
