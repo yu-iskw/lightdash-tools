@@ -11,7 +11,7 @@ export async function openClientDirectory(
   config: McpHttpConfig,
 ): Promise<ClientDirectory | undefined> {
   const refresh = config.oauthRefresh;
-  if (!refresh) return undefined;
+  if (!refresh || refresh.kind === 'sealed') return undefined;
 
   const key = decodeStoreKey(refresh.key.expose());
   const opened = await openKv(refresh);
@@ -20,7 +20,7 @@ export async function openClientDirectory(
 }
 
 async function openKv(
-  refresh: NonNullable<McpHttpConfig['oauthRefresh']>,
+  refresh: Exclude<NonNullable<McpHttpConfig['oauthRefresh']>, { kind: 'sealed' }>,
 ): Promise<{ kv: ClientKv; close: () => Promise<void> }> {
   switch (refresh.kind) {
     case 'postgres':

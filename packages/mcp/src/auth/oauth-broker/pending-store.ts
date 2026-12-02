@@ -2,7 +2,8 @@
  * OAuth broker pending / codes / DCR clients (ADR-0007 / ADR-0019).
  *
  * Pending authorizations and authorization codes stay process-local.
- * Client registrations are write-through to `ClientDirectory` when the OAuth store is on.
+ * Client registrations are write-through to `ClientDirectory` when a store is on.
+ * Sealed mode (`sealedClients`) puts the registration inside `client_id` instead.
  * Multi-instance authorization-code exchange still needs sticky `/oauth/*` or a single replica.
  * Issued MCP access tokens are self-contained and do not depend on this store after exchange.
  */
@@ -10,6 +11,8 @@
 import { randomBytes } from 'node:crypto';
 
 import { CLIENT_DIRECTORY_TTL_MS, type ClientDirectory } from './client-directory.js';
+
+import type { SealedClientCodec } from './sealed-client.js';
 
 export interface PendingAuthorization {
   /** Broker state sent to Lightdash (opaque). */
@@ -76,6 +79,11 @@ export type OAuthBrokerStoreOptions = {
   maxClients?: number;
   /** When set, register writes through and getClient reads through after a memory miss. */
   clientDirectory?: ClientDirectory;
+  /**
+   * When set, `client_id` is self-contained. Mutually exclusive with `clientDirectory`.
+   * A memory miss still resolves the id. There is no expiry.
+   */
+  sealedClients?: SealedClientCodec;
 };
 
 /**
@@ -123,8 +131,12 @@ export class InMemoryOAuthBrokerStore implements OAuthBrokerStore {
   private readonly maxCodes: number;
   private readonly maxClients: number;
   private readonly clientDirectory: ClientDirectory | undefined;
+  private readonly sealedClients: SealedClientCodec | undefined;
 
   constructor(options: OAuthBrokerStoreOptions = {}) {
+    if (options.clientDirectory && options.sealedClients) {
+      throw new Error('OAuth client directory and sealed client ids cannot both be set');
+    }
     this.pendingTtlMs = options.pendingTtlMs ?? DEFAULT_PENDING_TTL_MS;
     this.codeTtlMs = options.codeTtlMs ?? DEFAULT_CODE_TTL_MS;
     this.clientTtlMs = options.clientTtlMs ?? DEFAULT_CLIENT_TTL_MS;
@@ -132,21 +144,31 @@ export class InMemoryOAuthBrokerStore implements OAuthBrokerStore {
     this.maxCodes = options.maxCodes ?? DEFAULT_MAX_CODES;
     this.maxClients = options.maxClients ?? DEFAULT_MAX_CLIENTS;
     this.clientDirectory = options.clientDirectory;
+    this.sealedClients = options.sealedClients;
   }
 
   /**
    * Registers a public MCP client with exact redirect URIs, or returns undefined
    * when the in-memory client cap is reached (after TTL cleanup).
+   * A sealed id skips that cap. The cap only limits the cache, and the id stays valid after a restart.
    */
   async registerClient(redirectUris: readonly string[]): Promise<RegisteredClient | undefined> {
     this.cleanup();
+    const createdAt = Date.now();
+    if (this.sealedClients) {
+      return this.rememberClient({
+        clientId: this.sealedClients.seal({ redirectUris, createdAt }),
+        redirectUris: new Set(redirectUris),
+        createdAt,
+      });
+    }
     if (this.clients.size >= this.maxClients) {
       return undefined;
     }
     const client: RegisteredClient = {
       clientId: randomBytes(16).toString('base64url'),
       redirectUris: new Set(redirectUris),
-      createdAt: Date.now(),
+      createdAt,
     };
     this.clients.set(client.clientId, client);
     if (this.clientDirectory) {
@@ -169,16 +191,29 @@ export class InMemoryOAuthBrokerStore implements OAuthBrokerStore {
   async getClient(clientId: string): Promise<RegisteredClient | undefined> {
     this.cleanup();
     const cached = this.clients.get(clientId);
-    if (cached || !this.clientDirectory) return cached;
+    if (cached) return cached;
+    if (this.sealedClients) {
+      const sealed = this.sealedClients.open(clientId);
+      if (!sealed) return undefined;
+      return this.rememberClient({
+        clientId,
+        redirectUris: new Set(sealed.redirectUris),
+        createdAt: sealed.createdAt,
+      });
+    }
+    if (!this.clientDirectory) return undefined;
     const stored = await this.clientDirectory.get(clientId);
     if (!stored) return undefined;
-    const client: RegisteredClient = {
+    return this.rememberClient({
       clientId,
       redirectUris: new Set(stored.redirectUris),
       createdAt: stored.createdAt,
-    };
+    });
+  }
+
+  private rememberClient(client: RegisteredClient): RegisteredClient {
     if (this.clients.size < this.maxClients) {
-      this.clients.set(clientId, client);
+      this.clients.set(client.clientId, client);
     }
     return client;
   }

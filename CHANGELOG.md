@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.27.0] - 2026-12-02
+
+### Features
+
+- Add sealed OAuth refresh so sessions and dynamic client registrations survive a restart without a database
+
 ## [0.25.0] - 2026-12-01
 
 ### Features

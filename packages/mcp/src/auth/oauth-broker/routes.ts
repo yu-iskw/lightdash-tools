@@ -565,10 +565,9 @@ async function sendAuthorizationCodeToken(
   const expiresAtMs = config.oauthRefresh
     ? cappedExpiryMs(nowMs, firstIssuedAtMs, config.oauthRefresh, upstreamLifetimeSeconds)
     : issued.createdAt + upstreamLifetimeSeconds * 1000;
-  const attached =
-    config.oauthRefresh && refreshStore
-      ? await attachRefreshToken({ config, refreshStore, issued, nowMs })
-      : { ok: true as const, refreshToken: undefined };
+  const attached = config.oauthRefresh
+    ? await attachRefreshToken({ config, refreshStore, issued, nowMs })
+    : { ok: true as const };
   if (!attached.ok) {
     await store.restoreCode(issued);
     const busy = unavailable('Refresh store is unavailable');
@@ -628,7 +627,7 @@ async function handleRefreshGrant(
   refreshStore: RefreshStore | undefined,
   params: URLSearchParams,
 ): Promise<void> {
-  if (!config.oauthRefresh || !refreshStore) {
+  if (!config.oauthRefresh || (config.oauthRefresh.kind !== 'sealed' && !refreshStore)) {
     const unsupported = unsupportedGrantType();
     sendTokenJson(res, unsupported.status, unsupported.body);
     return;
@@ -750,14 +749,15 @@ export function isOAuthBrokerPath(path: string): boolean {
  * Creates the OAuth broker request handler for co-located AS façade routes.
  * Pending authorization and authorization-code state is process-local, so `/oauth/*`
  * still needs sticky routing or one replica. Client registrations follow the OAuth
- * store when it is on. Issued MCP access tokens are self-contained.
+ * store when it is on, or live inside `client_id` when refresh is sealed.
+ * Issued MCP access tokens are self-contained.
  */
 export function createOAuthBroker(
   config: McpHttpConfig,
   store: OAuthBrokerStore = new InMemoryOAuthBrokerStore(),
   refreshStore?: RefreshStore,
 ): OAuthBroker {
-  if (config.oauthRefresh && !refreshStore) {
+  if (config.oauthRefresh && config.oauthRefresh.kind !== 'sealed' && !refreshStore) {
     throw new Error('OAuth refresh is configured but no refresh store was opened');
   }
   return {
