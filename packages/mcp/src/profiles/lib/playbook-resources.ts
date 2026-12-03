@@ -6,6 +6,8 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
+import { createPlaybookSkillsExtension } from './playbook-skills.js';
+
 import type { ProfileId } from '../types.js';
 import type { McpServer } from '@modelcontextprotocol/server';
 
@@ -217,8 +219,23 @@ export function defineProfilePlaybooks<TopicId extends string>(
     })),
   ];
 
+  const skillsExtension = createPlaybookSkillsExtension({
+    profileId,
+    profileTitle: titleCaseProfile(profileId),
+    coreDescription,
+    getCoreMarkdown: getCorePlaybookMarkdown,
+    getIndexMarkdown: getIndexPlaybookMarkdown,
+    topics: topics.map((topic) => ({
+      id: topic.id,
+      description: topic.description,
+      getMarkdown: topicPlaybooks[topic.id].getMarkdown,
+    })),
+    cacheTtlMs: STATIC_PLAYBOOK_CACHE_TTL_MS,
+  });
+
   const registerPlaybooks = (server: McpServer): void => {
     registerMarkdownPlaybooks(server, resourceSpecs);
+    skillsExtension.attach(server);
   };
 
   return {
