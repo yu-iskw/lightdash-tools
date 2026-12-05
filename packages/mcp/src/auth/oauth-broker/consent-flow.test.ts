@@ -109,7 +109,7 @@ describe('broker consent (default policy: open DCR, consent required)', () => {
     expect(page.headers['Content-Type']).toBe('text/html; charset=utf-8');
     expect(page.headers['Cache-Control']).toBe('no-store');
     expect(page.headers['X-Frame-Options']).toBe('DENY');
-    expect(page.headers['Referrer-Policy']).toBe('no-referrer');
+    expect(page.headers['Referrer-Policy']).toBe('same-origin');
     expect(page.headers['X-Content-Type-Options']).toBe('nosniff');
     const csp = String(page.headers['Content-Security-Policy']);
     expect(csp).toContain("default-src 'none'");
@@ -176,25 +176,33 @@ describe('broker consent (default policy: open DCR, consent required)', () => {
       cookie,
     });
     expect(nullCrossSite.statusCode).toBe(403);
-    const nullNoFetchSite = await postConsent(broker, body, { origin: 'null', cookie });
-    expect(nullNoFetchSite.statusCode).toBe(403);
+    // A cross-origin form under the page's same-origin referrer policy sends Origin: null.
+    const nullSameOrigin = await postConsent(broker, body, {
+      origin: 'null',
+      'sec-fetch-site': 'same-origin',
+      cookie,
+    });
+    expect(nullSameOrigin.statusCode).toBe(403);
 
     const ok = await postConsent(broker, body, { 'sec-fetch-site': 'same-origin', cookie });
     expect(ok.statusCode).toBe(302);
   });
 
-  it('accepts the consent form POST a browser sends under Referrer-Policy: no-referrer', async () => {
+  it('serves the page so its own form POST carries the real Origin', async () => {
     const broker = createOAuthBroker(config());
     const clientId = await register(broker);
     const page = await get(broker, authorizeUrl(clientId));
-    expect(page.headers['Referrer-Policy']).toBe('no-referrer');
+    expect(page.headers['Referrer-Policy']).toBe('same-origin');
+    expect(page.text).toContain('<meta name="referrer" content="same-origin">');
     const body = `consent_id=${encodeURIComponent(consentIdFrom(page.text)!)}&decision=approve`;
     const approved = await postConsent(broker, body, {
-      origin: 'null',
+      origin: TEST_ISSUER_ORIGIN,
       'sec-fetch-site': 'same-origin',
       cookie: cookieHeaderFrom(page),
     });
     expect(approved.statusCode).toBe(302);
+    // The redirect to Lightdash must not leak the broker URL as a Referer.
+    expect(approved.headers['Referrer-Policy']).toBe('no-referrer');
   });
 
   it('redirects a denial to the client with access_denied, state and iss', async () => {

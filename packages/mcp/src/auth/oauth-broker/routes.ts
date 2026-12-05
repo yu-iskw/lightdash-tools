@@ -8,7 +8,7 @@ import {
   OAUTH_REGISTER_PATH,
   OAUTH_TOKEN_PATH,
 } from '../../config/env.js';
-import { DEFAULT_OAUTH_CLIENT_POLICY } from '../../config/oauth-client-policy.js';
+import { oauthClientPolicyOf } from '../../config/oauth-client-policy.js';
 import { requirePublicUrl } from '../../config/public-url.js';
 import { sendJson } from '../../transports/http-response.js';
 
@@ -45,6 +45,7 @@ import {
   digestOfRefreshToken,
   handleRefreshTokenGrant,
   invalidGrant,
+  revokeQuietly,
   unavailable,
   unsupportedGrantType,
   type TokenErrorResult,
@@ -70,21 +71,12 @@ const AS_BUSY = {
   error_description: 'Authorization server busy; retry later',
 } as const;
 
-const TOKEN_RESPONSE_HEADERS = {
-  'Cache-Control': 'no-store',
-  Pragma: 'no-cache',
-} as const;
-
 /** RFC 7636 S256 challenge: BASE64URL(SHA-256(verifier)), always 43 characters. */
 const S256_CHALLENGE_RE = /^[A-Za-z0-9_-]{43}$/;
 /** RFC 7636 §4.1 verifier: 43–128 unreserved characters. */
 const CODE_VERIFIER_RE = /^[A-Za-z0-9._~-]{43,128}$/;
 const MAX_REGISTERED_REDIRECTS = 10;
 const UPSTREAM_ERROR_ACCESS_DENIED = 'access_denied';
-
-function sendTokenJson(res: ServerResponse, status: number, body: unknown): void {
-  sendJson(res, status, body, TOKEN_RESPONSE_HEADERS);
-}
 
 export interface OAuthBroker {
   handle: (req: IncomingMessage, res: ServerResponse, path: string) => Promise<boolean>;
@@ -98,6 +90,7 @@ interface BrokerContext {
   policy: OAuthClientPolicy;
   /** RFC 8414 / RFC 9207 issuer (PUBLIC_URL). */
   issuer: string;
+  issuerOrigin: string;
 }
 
 /** A client after broker policy resolution (RFC §7.1 `ResolvedClient`, minimal form). */
@@ -110,12 +103,17 @@ interface ResolvedClient {
   allowLoopbackPortVariation: boolean;
 }
 
+function cookieHeader(cookies: string[]): Record<string, string[]> {
+  return cookies.length > 0 ? { 'Set-Cookie': cookies } : {};
+}
+
+/** 302 that never sends this page's URL on to Lightdash or the client as a Referer. */
 function redirect(res: ServerResponse, location: string, cookies: string[] = []): void {
   res
     .writeHead(302, {
       Location: location,
-      'Cache-Control': 'no-store',
-      ...(cookies.length > 0 ? { 'Set-Cookie': cookies } : {}),
+      'Referrer-Policy': 'no-referrer',
+      ...cookieHeader(cookies),
     })
     .end();
 }
@@ -161,6 +159,18 @@ function allowedMcpResource(config: McpHttpConfig, resource: string): string | u
   return allowed ? canonical : undefined;
 }
 
+function findManagedClient(
+  policy: OAuthClientPolicy,
+  clientId: string,
+): OAuthClientPolicy['managedClients'][number] | undefined {
+  return policy.managedClients.find((client) => client.clientId === clientId);
+}
+
+/** Whether policy admits this client id at all: managed, or dynamic while DCR is on. */
+function clientAdmittedByPolicy(policy: OAuthClientPolicy, clientId: string): boolean {
+  return policy.dynamicRegistration || findManagedClient(policy, clientId) !== undefined;
+}
+
 /**
  * Resolves a client id under the current policy. Managed clients come from operator
  * config. Dynamic clients resolve only while dynamic registration is enabled.
@@ -169,7 +179,7 @@ async function resolveClient(
   ctx: BrokerContext,
   clientId: string,
 ): Promise<ResolvedClient | undefined> {
-  const managed = ctx.policy.managedClients.find((client) => client.clientId === clientId);
+  const managed = findManagedClient(ctx.policy, clientId);
   if (managed) {
     return {
       clientId,
@@ -179,7 +189,7 @@ async function resolveClient(
       allowLoopbackPortVariation: true,
     };
   }
-  if (!ctx.policy.dynamicRegistration) return undefined;
+  if (!clientAdmittedByPolicy(ctx.policy, clientId)) return undefined;
   const registered = await ctx.store.getClient(clientId);
   if (!registered) return undefined;
   return {
@@ -199,29 +209,29 @@ function clientAllowsRedirect(client: ResolvedClient, redirectUri: string): bool
   );
 }
 
-type AuthorizeParseFail = { ok: false; status: number; body: Record<string, string> };
+type ParamFail = TokenErrorResult & { ok: false };
 type AuthorizeParsed = { ok: true; client: ResolvedClient; request: AuthorizationRequest };
 
-function authorizeFail(status: number, error: string, description: string): AuthorizeParseFail {
-  return { ok: false, status, body: { error, error_description: description } };
+/** A 400 OAuth error before any state is touched. */
+function oauthError(error: string, description: string): ParamFail {
+  return { ok: false, status: 400, body: { error, error_description: description } };
 }
 
 async function parseClientAndRedirect(
   ctx: BrokerContext,
   query: URLSearchParams,
-): Promise<AuthorizeParseFail | { ok: true; client: ResolvedClient; redirectUri: string }> {
+): Promise<ParamFail | { ok: true; client: ResolvedClient; redirectUri: string }> {
   const clientId = query.get('client_id');
   if (!clientId) {
-    return authorizeFail(400, INVALID_REQUEST, 'client_id is required');
+    return oauthError(INVALID_REQUEST, 'client_id is required');
   }
   const client = await resolveClient(ctx, clientId);
   if (!client) {
-    return authorizeFail(400, 'invalid_client', 'Unknown client_id');
+    return oauthError('invalid_client', 'Unknown client_id');
   }
   const redirectUri = query.get('redirect_uri');
   if (!redirectUri || !clientAllowsRedirect(client, redirectUri)) {
-    return authorizeFail(
-      400,
+    return oauthError(
       INVALID_REQUEST,
       'redirect_uri is required and must be registered for this client_id',
     );
@@ -237,13 +247,13 @@ async function parseClientAndRedirect(
 async function parseAuthorizeRequest(
   ctx: BrokerContext,
   query: URLSearchParams,
-): Promise<AuthorizeParsed | AuthorizeParseFail> {
+): Promise<AuthorizeParsed | ParamFail> {
   const invalid = findInvalidParam(query);
   if (invalid !== undefined) {
-    return authorizeFail(400, INVALID_REQUEST, `Parameter ${invalid} is repeated or too long`);
+    return oauthError(INVALID_REQUEST, `Parameter ${invalid} is repeated or too long`);
   }
   if (query.get('response_type') !== 'code') {
-    return authorizeFail(400, 'unsupported_response_type', 'Only response_type=code is supported');
+    return oauthError('unsupported_response_type', 'Only response_type=code is supported');
   }
 
   const registered = await parseClientAndRedirect(ctx, query);
@@ -270,14 +280,11 @@ async function parseAuthorizeRequest(
 function parseFlowParams(
   ctx: BrokerContext,
   query: URLSearchParams,
-):
-  | AuthorizeParseFail
-  | { ok: true; codeChallenge: string; resource: string; scope: string | undefined } {
+): ParamFail | { ok: true; codeChallenge: string; resource: string; scope: string | undefined } {
   const codeChallenge = query.get('code_challenge') ?? '';
   const method = query.get('code_challenge_method') ?? 'S256';
   if (method !== 'S256' || !S256_CHALLENGE_RE.test(codeChallenge)) {
-    return authorizeFail(
-      400,
+    return oauthError(
       INVALID_REQUEST,
       'code_challenge with code_challenge_method=S256 is required',
     );
@@ -285,22 +292,27 @@ function parseFlowParams(
 
   const resources = query.getAll('resource');
   if (resources.length !== 1 || resources[0]!.length === 0) {
-    return authorizeFail(400, INVALID_REQUEST, 'Exactly one MCP resource parameter is required');
+    return oauthError(INVALID_REQUEST, 'Exactly one MCP resource parameter is required');
   }
-  const resource = allowedMcpResource(ctx.config, resources[0]!);
-  if (resource === undefined) {
-    return authorizeFail(
-      400,
-      'invalid_target',
-      'resource must identify an enabled MCP profile endpoint',
-    );
-  }
+  const target = parseResourceAndScope(ctx, resources[0]!, query.get('scope') ?? undefined);
+  if (!target.ok) return target;
+  return { ok: true, codeChallenge, resource: target.resource, scope: target.scope };
+}
 
-  const scope = query.get('scope') ?? undefined;
-  if (scope !== undefined && !isValidScopeSyntax(scope)) {
-    return authorizeFail(400, 'invalid_scope', 'scope is malformed');
+/** Shared by authorize and refresh: an enabled profile resource and well-formed scope. */
+function parseResourceAndScope(
+  ctx: BrokerContext,
+  resource: string,
+  scope: string | undefined,
+): ParamFail | { ok: true; resource: string; scope: string | undefined } {
+  const canonical = allowedMcpResource(ctx.config, resource);
+  if (canonical === undefined) {
+    return oauthError('invalid_target', 'resource must identify an enabled MCP profile endpoint');
   }
-  return { ok: true, codeChallenge, resource, scope };
+  if (scope !== undefined && !isValidScopeSyntax(scope)) {
+    return oauthError('invalid_scope', 'scope is malformed');
+  }
+  return { ok: true, resource: canonical, scope };
 }
 
 /** Creates the approved pending record, binds it to this browser and redirects upstream. */
@@ -370,7 +382,11 @@ async function handleAuthorizeGet(
         },
         nonce,
       ),
-    { 'Set-Cookie': setFlowCookie('consent', consent.consentId, binding.value) },
+    {
+      'Set-Cookie': setFlowCookie('consent', consent.consentId, binding.value),
+      // Lets the page's own form POST carry its real Origin (see isSameOriginPost).
+      'Referrer-Policy': 'same-origin',
+    },
   );
 }
 
@@ -380,9 +396,7 @@ function sendBrowserError(
   message: string,
   cookies: string[] = [],
 ): void {
-  sendHtml(res, status, (nonce) => renderErrorPage(message, nonce), {
-    ...(cookies.length > 0 ? { 'Set-Cookie': cookies } : {}),
-  });
+  sendHtml(res, status, (nonce) => renderErrorPage(message, nonce), cookieHeader(cookies));
 }
 
 /** Approve/deny POST from the consent page. */
@@ -395,7 +409,7 @@ async function handleAuthorizePost(
     res.writeHead(405, { Allow: 'GET' }).end();
     return;
   }
-  if (!isSameOriginPost(req, new URL(ctx.issuer).origin)) {
+  if (!isSameOriginPost(req, ctx.issuerOrigin)) {
     sendBrowserError(res, 403, 'This approval did not come from this server’s consent page.');
     return;
   }
@@ -430,29 +444,30 @@ async function handleAuthorizePost(
     return;
   }
   if (decision === 'deny') {
-    redirectToClient(
-      ctx,
-      res,
-      consent.redirectUri,
-      { error: UPSTREAM_ERROR_ACCESS_DENIED, state: consent.clientState },
-      [clearConsent],
-    );
+    redirectToClient(ctx, res, consent, { error: UPSTREAM_ERROR_ACCESS_DENIED }, [clearConsent]);
     return;
   }
 
   await startUpstreamAuthorization(ctx, res, authorizationRequestOf(consent), [clearConsent]);
 }
 
-/** Redirects to an already-validated client redirect URI with RFC 9207 `iss`. */
+/**
+ * Redirects to the flow's already-validated client redirect URI with the client `state` and
+ * RFC 9207 `iss`.
+ */
 function redirectToClient(
   ctx: BrokerContext,
   res: ServerResponse,
-  redirectUri: string,
-  params: Record<string, string | undefined>,
-  cookies: string[] = [],
+  flow: { redirectUri: string; clientState?: string },
+  params: { code: string } | { error: string },
+  cookies: string[],
 ): void {
-  const target = new URL(redirectUri);
-  for (const [key, value] of Object.entries({ ...params, iss: ctx.issuer })) {
+  const target = new URL(flow.redirectUri);
+  for (const [key, value] of Object.entries({
+    ...params,
+    state: flow.clientState,
+    iss: ctx.issuer,
+  })) {
     if (value !== undefined) {
       target.searchParams.set(key, value);
     }
@@ -496,45 +511,25 @@ async function handleCallback(
   const upstreamError = query.get('error');
   if (upstreamError) {
     // Never forward upstream error descriptions; map to a fixed code.
-    redirectToClient(
-      ctx,
-      res,
-      pending.redirectUri,
-      {
-        error:
-          upstreamError === UPSTREAM_ERROR_ACCESS_DENIED
-            ? UPSTREAM_ERROR_ACCESS_DENIED
-            : 'server_error',
-        state: pending.clientState,
-      },
-      cookies,
-    );
+    const error =
+      upstreamError === UPSTREAM_ERROR_ACCESS_DENIED
+        ? UPSTREAM_ERROR_ACCESS_DENIED
+        : 'server_error';
+    redirectToClient(ctx, res, pending, { error }, cookies);
     return;
   }
 
   const code = query.get('code');
-  if (!code) {
-    redirectToClient(
-      ctx,
-      res,
-      pending.redirectUri,
-      { error: 'server_error', state: pending.clientState },
-      cookies,
-    );
-    return;
-  }
-
-  await exchangeCodeAndRedirect(ctx, res, pending, code, cookies);
+  const outcome = code ? await exchangeUpstreamCode(ctx, pending, code) : { error: 'server_error' };
+  redirectToClient(ctx, res, pending, outcome, cookies);
 }
 
-/** Exchanges the upstream code once (never retried) and redirects to the client. */
-async function exchangeCodeAndRedirect(
+/** Exchanges the upstream code once (never retried) for a broker authorization code. */
+async function exchangeUpstreamCode(
   ctx: BrokerContext,
-  res: ServerResponse,
   pending: PendingAuthorization,
   code: string,
-  cookies: string[],
-): Promise<void> {
+): Promise<{ code: string } | { error: string }> {
   const exchangeStartedAt = Date.now();
   try {
     const tokens = await exchangeLightdashAuthorizationCode(ctx.config, code);
@@ -552,33 +547,11 @@ async function exchangeCodeAndRedirect(
         ? { lightdashRefreshToken: tokens.refresh_token }
         : {}),
     });
-    if (!issued) {
-      redirectToClient(
-        ctx,
-        res,
-        pending.redirectUri,
-        { error: AS_BUSY.error, state: pending.clientState },
-        cookies,
-      );
-      return;
-    }
-    redirectToClient(
-      ctx,
-      res,
-      pending.redirectUri,
-      { code: issued.code, state: pending.clientState },
-      cookies,
-    );
+    return issued ? { code: issued.code } : { error: AS_BUSY.error };
   } catch (err) {
     const message = err instanceof Error ? err.message : 'unknown error';
     console.error(`OAuth broker callback token exchange failed: ${message}`);
-    redirectToClient(
-      ctx,
-      res,
-      pending.redirectUri,
-      { error: 'server_error', state: pending.clientState },
-      cookies,
-    );
+    return { error: 'server_error' };
   }
 }
 
@@ -655,7 +628,7 @@ async function validateTokenGrant(
     // are stateless and stay valid until expiry; a persistent refresh family is revoked.
     console.warn('OAuth authorization code replay detected');
     if (taken.familyId !== undefined && ctx.refreshStore) {
-      await ignoreRefreshStoreError(ctx.refreshStore.revokeFamily(taken.familyId));
+      await revokeQuietly(ctx.refreshStore, taken.familyId);
     }
     return invalidGrant(INVALID_CODE);
   }
@@ -674,7 +647,7 @@ async function handleToken(
     return;
   }
 
-  const params = await readOAuthParams(req, res, ctx.config.maxBodyBytes, TOKEN_RESPONSE_HEADERS);
+  const params = await readOAuthParams(req, res, ctx.config.maxBodyBytes);
   if (!params) return;
 
   if (params.get('grant_type') === 'refresh_token') {
@@ -684,7 +657,7 @@ async function handleToken(
 
   const grant = await validateTokenGrant(ctx, params);
   if ('status' in grant) {
-    sendTokenJson(res, grant.status, grant.body);
+    sendJson(res, grant.status, grant.body);
     return;
   }
 
@@ -708,20 +681,14 @@ async function sendAuthorizationCodeToken(
   const attached = config.oauthRefresh
     ? await attachRefreshToken({ config, refreshStore, issued, nowMs, familyId })
     : { ok: true as const };
-  // A replay during the store write may have revoked the family before it existed (a store
-  // may then refuse the write). Revoke again by the take-time id and answer invalid_grant.
-  if (await ctx.store.codeReplayed(issued.code)) {
-    if (familyId !== undefined && refreshStore) {
-      await ignoreRefreshStoreError(refreshStore.revokeFamily(familyId));
-    }
-    const replayed = invalidGrant(INVALID_CODE);
-    sendTokenJson(res, replayed.status, replayed.body);
-    return;
-  }
   if (!attached.ok) {
-    // The code is already consumed and is not restored; the client signs in again.
-    const busy = unavailable('Refresh store is unavailable');
-    sendTokenJson(res, busy.status, busy.body);
+    // The code stays consumed. A replay that raced the store write revoked the family
+    // first (its tombstone refused the write): that is invalid_grant, not an outage.
+    const failed =
+      attached.reason === 'revoked'
+        ? invalidGrant(INVALID_CODE)
+        : unavailable('Refresh store is unavailable');
+    sendJson(res, failed.status, failed.body);
     return;
   }
 
@@ -751,7 +718,7 @@ async function sendMintedAccessToken(input: {
       scope: input.issued.scope,
       expiresAtMs: input.expiresAtMs,
     });
-    sendTokenJson(input.res, 200, {
+    sendJson(input.res, 200, {
       access_token: minted.accessToken,
       token_type: 'Bearer',
       expires_in: minted.expiresIn,
@@ -767,12 +734,8 @@ async function sendMintedAccessToken(input: {
     const expired = invalidGrant(
       'Upstream Lightdash credential expired before broker token issuance',
     );
-    sendTokenJson(input.res, expired.status, expired.body);
+    sendJson(input.res, expired.status, expired.body);
   }
-}
-
-function refreshRequestError(description: string, error = INVALID_REQUEST): TokenErrorResult {
-  return { status: 400, body: { error, error_description: description } };
 }
 
 /** Parses and validates a refresh request before any grant state is touched (RFC §5.1). */
@@ -786,25 +749,18 @@ async function parseRefreshRequest(
   const clientId = params.get('client_id');
   const resource = params.get('resource');
   if (!refreshToken || !clientId || !resource) {
-    return refreshRequestError('refresh_token, client_id, and exactly one resource are required');
-  }
-  const canonical = allowedMcpResource(ctx.config, resource);
-  if (!canonical) {
-    return refreshRequestError(
-      'resource must identify an enabled MCP profile endpoint',
-      'invalid_target',
+    return oauthError(
+      INVALID_REQUEST,
+      'refresh_token, client_id, and exactly one resource are required',
     );
   }
-  const scope = params.get('scope') ?? undefined;
-  if (scope !== undefined && !isValidScopeSyntax(scope)) {
-    return refreshRequestError('scope is malformed', 'invalid_scope');
-  }
+  const target = parseResourceAndScope(ctx, resource, params.get('scope') ?? undefined);
+  if (!target.ok) return target;
   // A removed managed client, or any dynamic client once registration is disabled, can no
   // longer renew. Dynamic registration expiry is not enforced here yet: registrations live
   // 24h while refresh sessions are longer (aligned in the grant v2 work, RFC §9.1).
-  const managed = ctx.policy.managedClients.some((client) => client.clientId === clientId);
-  if (!managed && !ctx.policy.dynamicRegistration) return invalidClient();
-  return { refreshToken, clientId, resource: canonical, scope };
+  if (!clientAdmittedByPolicy(ctx.policy, clientId)) return invalidClient();
+  return { refreshToken, clientId, resource: target.resource, scope: target.scope };
 }
 
 async function handleRefreshGrant(
@@ -815,18 +771,18 @@ async function handleRefreshGrant(
   const { config, refreshStore } = ctx;
   if (!config.oauthRefresh || (config.oauthRefresh.kind !== 'sealed' && !refreshStore)) {
     const unsupported = unsupportedGrantType();
-    sendTokenJson(res, unsupported.status, unsupported.body);
+    sendJson(res, unsupported.status, unsupported.body);
     return;
   }
 
   const request = await parseRefreshRequest(ctx, params);
   if ('status' in request) {
-    sendTokenJson(res, request.status, request.body);
+    sendJson(res, request.status, request.body);
     return;
   }
 
   const result = await handleRefreshTokenGrant({ config, refreshStore, ...request });
-  sendTokenJson(res, result.status, result.body);
+  sendJson(res, result.status, result.body);
 }
 
 async function handleRegister(
@@ -924,12 +880,14 @@ export function createOAuthBroker(
   if (config.oauthRefresh && config.oauthRefresh.kind !== 'sealed' && !refreshStore) {
     throw new Error('OAuth refresh is configured but no refresh store was opened');
   }
+  const issuer = requirePublicUrl(config, 'OAuth issuer');
   const ctx: BrokerContext = {
     config,
     store,
     refreshStore,
-    policy: config.oauthClientPolicy ?? DEFAULT_OAUTH_CLIENT_POLICY,
-    issuer: requirePublicUrl(config, 'OAuth issuer'),
+    policy: oauthClientPolicyOf(config),
+    issuer,
+    issuerOrigin: new URL(issuer).origin,
   };
   return {
     async handle(req, res, path): Promise<boolean> {
@@ -946,6 +904,10 @@ export function createOAuthBroker(
         handleAsMetadata(ctx, req, res);
         return true;
       }
+
+      // Every other broker response carries codes, tokens, cookies or per-flow pages.
+      res.setHeader('Cache-Control', 'no-store');
+      res.setHeader('Pragma', 'no-cache');
 
       if (path === OAUTH_AUTHORIZE_PATH) {
         if (req.method === 'GET') await handleAuthorizeGet(ctx, req, res);

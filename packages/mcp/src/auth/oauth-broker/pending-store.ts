@@ -32,7 +32,6 @@ export interface AuthorizationRequest {
   scope?: string;
 }
 
-/** Shown on the consent page; consumed once by the approving POST. */
 /** The authorization request carried by a consent challenge, without consent bookkeeping. */
 export function authorizationRequestOf(record: AuthorizationRequest): AuthorizationRequest {
   return {
@@ -46,6 +45,7 @@ export function authorizationRequestOf(record: AuthorizationRequest): Authorizat
   };
 }
 
+/** Shown on the consent page; consumed once by the approving POST. */
 export interface ConsentChallenge extends AuthorizationRequest {
   consentId: string;
   /** SHA-256 of the pre-consent browser cookie. It cannot satisfy callback validation. */
@@ -148,7 +148,6 @@ export type OAuthBrokerStoreOptions = {
 export interface OAuthBrokerStore {
   registerClient(redirectUris: readonly string[]): Promise<RegisteredClient | undefined>;
   getClient(clientId: string): Promise<RegisteredClient | undefined>;
-  isRedirectAllowedForClient(clientId: string, redirectUri: string): Promise<boolean>;
   createConsent(
     input: Omit<ConsentChallenge, 'consentId' | 'createdAt'>,
   ): Promise<ConsentChallenge | undefined>;
@@ -187,8 +186,6 @@ export interface OAuthBrokerStore {
     accept: (issued: IssuedAuthorizationCode) => boolean,
     familyId?: string,
   ): Promise<TakeCodeResult>;
-  /** True when a redeemed code has since been replayed (checked after issuance completes). */
-  codeReplayed(code: string): Promise<boolean>;
   /** Peek without consuming (tests / diagnostics). Prefer takeCode for grant paths. */
   getCode(code: string): Promise<IssuedAuthorizationCode | undefined>;
   deleteCode(code: string): Promise<void>;
@@ -200,10 +197,7 @@ export class InMemoryOAuthBrokerStore implements OAuthBrokerStore {
   private readonly pendingByBrokerState = new Map<string, PendingAuthorization>();
   private readonly codes = new Map<string, IssuedAuthorizationCode>();
   /** Redeemed code → (family, redeemedAt). Kept for the code TTL to detect replay. */
-  private readonly redeemedCodes = new Map<
-    string,
-    { familyId?: string; redeemedAt: number; replayed: boolean }
-  >();
+  private readonly redeemedCodes = new Map<string, { familyId?: string; redeemedAt: number }>();
   private readonly consentTtlMs: number;
   private readonly maxConsents: number;
   private readonly clients = new Map<string, RegisteredClient>();
@@ -304,10 +298,6 @@ export class InMemoryOAuthBrokerStore implements OAuthBrokerStore {
   }
 
   /** True when clientId is registered and redirectUri is an exact registered URI. */
-  async isRedirectAllowedForClient(clientId: string, redirectUri: string): Promise<boolean> {
-    const client = await this.getClient(clientId);
-    return client !== undefined && client.redirectUris.has(redirectUri);
-  }
 
   /** Creates a consent challenge, or undefined when the in-memory cap is reached. */
   async createConsent(
@@ -406,20 +396,15 @@ export class InMemoryOAuthBrokerStore implements OAuthBrokerStore {
     this.cleanup();
     const redeemed = this.redeemedCodes.get(code);
     if (redeemed) {
-      redeemed.replayed = true;
       return redeemed.familyId === undefined
         ? { status: 'replayed' }
         : { status: 'replayed', familyId: redeemed.familyId };
     }
     const result = takeIf(this.codes, code, accept);
     if (result.status === 'ok') {
-      this.redeemedCodes.set(code, { familyId, redeemedAt: Date.now(), replayed: false });
+      this.redeemedCodes.set(code, { familyId, redeemedAt: Date.now() });
     }
     return result;
-  }
-
-  async codeReplayed(code: string): Promise<boolean> {
-    return this.redeemedCodes.get(code)?.replayed === true;
   }
 
   /** Peek at an issued code without consuming it. */
@@ -436,11 +421,21 @@ export class InMemoryOAuthBrokerStore implements OAuthBrokerStore {
   private cleanup(): void {
     const now = Date.now();
     // TTL boundaries are inclusive (expired at exactly createdAt + ttl), except clients.
-    dropWhere(this.consents, (v) => now - v.createdAt >= this.consentTtlMs);
-    dropWhere(this.redeemedCodes, (v) => now - v.redeemedAt >= this.codeTtlMs);
-    dropWhere(this.pendingByBrokerState, (v) => now - v.createdAt >= this.pendingTtlMs);
-    dropWhere(this.codes, (v) => now - v.createdAt >= this.codeTtlMs);
+    // These four maps receive entries in timestamp order, so a sweep stops at the first
+    // live entry. Clients can be re-inserted with an old createdAt and are fully scanned.
+    dropExpiredPrefix(this.consents, (v) => now - v.createdAt >= this.consentTtlMs);
+    dropExpiredPrefix(this.redeemedCodes, (v) => now - v.redeemedAt >= this.codeTtlMs);
+    dropExpiredPrefix(this.pendingByBrokerState, (v) => now - v.createdAt >= this.pendingTtlMs);
+    dropExpiredPrefix(this.codes, (v) => now - v.createdAt >= this.codeTtlMs);
     dropWhere(this.clients, (v) => now - v.createdAt > this.clientTtlMs);
+  }
+}
+
+/** Drops leading expired entries of an insertion-ordered (oldest first) map. */
+function dropExpiredPrefix<T>(map: Map<string, T>, expired: (value: T) => boolean): void {
+  for (const [key, value] of map) {
+    if (!expired(value)) return;
+    map.delete(key);
   }
 }
 

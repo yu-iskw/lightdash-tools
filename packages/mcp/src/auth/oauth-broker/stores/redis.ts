@@ -1,6 +1,7 @@
 import Redis from 'ioredis';
 
 import {
+  RefreshFamilyRevokedError,
   RefreshStoreError,
   sessionEndMs,
   storeErrorCode,
@@ -111,7 +112,7 @@ class RedisRefreshStore implements RefreshStore {
         const revoked = await this.client.get(revokedKey);
         if (revoked !== null) {
           await this.unwatch();
-          throw new RefreshStoreError('Refresh family is revoked');
+          throw new RefreshFamilyRevokedError();
         }
         const multi = this.client.multi();
         multi.set(key, JSON.stringify(toPayload(record, false)), ttl);

@@ -1,5 +1,6 @@
 import { OAUTH_AUTHORIZE_PATH, OAUTH_REGISTER_PATH, OAUTH_TOKEN_PATH } from '../../config/env.js';
 import { type McpHttpConfig } from '../../config/load-mcp-config.js';
+import { oauthClientPolicyOf } from '../../config/oauth-client-policy.js';
 import { requirePublicUrl } from '../../config/public-url.js';
 
 export interface AuthorizationServerMetadata {
@@ -35,7 +36,7 @@ export function buildBrokerAuthorizationServerMetadata(
     issuer,
     authorization_endpoint: `${issuer}${OAUTH_AUTHORIZE_PATH}`,
     token_endpoint: `${tokenOrigin}${OAUTH_TOKEN_PATH}`,
-    ...((config.oauthClientPolicy?.dynamicRegistration ?? true)
+    ...(oauthClientPolicyOf(config).dynamicRegistration
       ? { registration_endpoint: `${tokenOrigin}${OAUTH_REGISTER_PATH}` }
       : {}),
     response_types_supported: ['code'],

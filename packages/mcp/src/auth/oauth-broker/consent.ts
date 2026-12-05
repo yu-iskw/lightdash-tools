@@ -11,9 +11,10 @@
  * each other's cookies.
  */
 
-import { createHash, randomBytes } from 'node:crypto';
+import { randomBytes } from 'node:crypto';
 
 import { timingSafeEqualString } from '../../transports/http-response.js';
+import { hashToken as sha256Hex } from '../token-hash.js';
 
 import type { IncomingMessage, ServerResponse } from 'node:http';
 
@@ -31,10 +32,6 @@ export interface BrowserBinding {
   digest: string;
 }
 
-function sha256Hex(value: string): string {
-  return createHash('sha256').update(value, 'utf8').digest('hex');
-}
-
 /** New random cookie value plus the digest to store with the flow record. */
 export function newBrowserBinding(): BrowserBinding {
   const value = randomBytes(32).toString('base64url');
@@ -46,17 +43,19 @@ function cookieName(kind: CookieKind, flowId: string): string {
   return `${prefix}${sha256Hex(`${kind}:${flowId}`).slice(0, COOKIE_TAG_HEX)}`;
 }
 
-/** `Set-Cookie` value for a flow cookie. Host-only, Secure, HttpOnly, SameSite=Lax, Path=/. */
+/** Host-only, Secure, HttpOnly, SameSite=Lax, Path=/ flow cookie. */
+function flowCookie(kind: CookieKind, flowId: string, value: string, maxAge: number): string {
+  return `${cookieName(kind, flowId)}=${value}; Max-Age=${maxAge}; Path=/; Secure; HttpOnly; SameSite=Lax`;
+}
+
+/** `Set-Cookie` value for a flow cookie. */
 export function setFlowCookie(kind: CookieKind, flowId: string, value: string): string {
-  return (
-    `${cookieName(kind, flowId)}=${value}; Max-Age=${COOKIE_MAX_AGE_SECONDS}; ` +
-    'Path=/; Secure; HttpOnly; SameSite=Lax'
-  );
+  return flowCookie(kind, flowId, value, COOKIE_MAX_AGE_SECONDS);
 }
 
 /** `Set-Cookie` value that deletes a flow cookie. */
 export function clearFlowCookie(kind: CookieKind, flowId: string): string {
-  return `${cookieName(kind, flowId)}=; Max-Age=0; Path=/; Secure; HttpOnly; SameSite=Lax`;
+  return flowCookie(kind, flowId, '', 0);
 }
 
 function readCookies(req: IncomingMessage): Map<string, string[]> {
@@ -92,17 +91,14 @@ export function flowCookieMatches(
  * Cross-site POST defence in addition to SameSite=Lax: an `Origin` header, when present,
  * must be the issuer origin; a browser-reported `Sec-Fetch-Site` must not be cross-site.
  *
- * The consent page is served with `Referrer-Policy: no-referrer`, and the Fetch spec makes
- * browsers send `Origin: null` for a non-CORS POST under that policy. The page's own form
- * therefore arrives as `Origin: null`; accept it only when the browser also reports
- * `Sec-Fetch-Site: same-origin`.
+ * The consent page uses `Referrer-Policy: same-origin` (not `no-referrer`) because the Fetch
+ * spec sends `Origin: null` under `no-referrer`; with `same-origin` the page's own form
+ * carries the real origin and a cross-origin form still gets `null`, which fails here.
  */
 export function isSameOriginPost(req: IncomingMessage, issuerOrigin: string): boolean {
   const origin = req.headers.origin;
+  if (typeof origin === 'string' && origin !== issuerOrigin) return false;
   const site = req.headers['sec-fetch-site'];
-  if (typeof origin === 'string' && origin !== issuerOrigin) {
-    if (origin !== 'null' || site !== 'same-origin') return false;
-  }
   if (typeof site === 'string' && site !== 'same-origin' && site !== 'none') return false;
   return true;
 }
@@ -163,7 +159,7 @@ export function renderConsentPage(input: ConsentPageInput, nonce: string): strin
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="referrer" content="no-referrer">
+<meta name="referrer" content="same-origin">
 <title>Allow access to Lightdash?</title>
 <style nonce="${escapeHtml(nonce)}">
 body{font-family:system-ui,sans-serif;max-width:36rem;margin:3rem auto;padding:0 1rem;color:#1f2328;line-height:1.5}
@@ -202,12 +198,13 @@ button[value=approve]{background:#1f6feb;color:#fff;border-color:#1f6feb}
 </html>`;
 }
 
-/** Headers for any broker HTML response (consent page or error page). */
+/**
+ * Headers for any broker HTML response (consent page or error page). `no-store` is set for
+ * every broker route by `createOAuthBroker`. The consent page overrides `Referrer-Policy`.
+ */
 function htmlHeaders(nonce: string): Record<string, string> {
   return {
     'Content-Type': 'text/html; charset=utf-8',
-    'Cache-Control': 'no-store',
-    Pragma: 'no-cache',
     'Content-Security-Policy': `default-src 'none'; style-src 'nonce-${nonce}'; base-uri 'none'; frame-ancestors 'none'`,
     'X-Frame-Options': 'DENY',
     'Referrer-Policy': 'no-referrer',

@@ -2,6 +2,7 @@ import { Pool } from 'pg';
 
 import {
   ignoreRefreshStoreError,
+  RefreshFamilyRevokedError,
   RefreshStoreError,
   sessionEndMs,
   storeErrorCode,
@@ -156,7 +157,7 @@ class PostgresRefreshStore implements RefreshStore {
         ],
       );
       if (!inserted.rows[0]) {
-        throw new RefreshStoreError('Refresh family is revoked');
+        throw new RefreshFamilyRevokedError();
       }
     });
   }

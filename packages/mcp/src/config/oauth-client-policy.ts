@@ -20,7 +20,7 @@ import {
   ENV_LIGHTDASH_TOOLS_OAUTH_DYNAMIC_REGISTRATION,
   ENV_LIGHTDASH_TOOLS_OAUTH_MANAGED_CLIENTS_FILE,
 } from './env.js';
-import { readEnv } from './read-env.js';
+import { parseBooleanEnv, readEnv } from './read-env.js';
 
 export type OAuthConsentPolicy = 'required' | 'skip';
 
@@ -43,6 +43,13 @@ export const DEFAULT_OAUTH_CLIENT_POLICY: OAuthClientPolicy = {
   consent: 'required',
   managedClients: [],
 };
+
+/** The effective client policy: the configured one, else the default. */
+export function oauthClientPolicyOf(config: {
+  oauthClientPolicy?: OAuthClientPolicy;
+}): OAuthClientPolicy {
+  return config.oauthClientPolicy ?? DEFAULT_OAUTH_CLIENT_POLICY;
+}
 
 const MANAGED_CLIENT_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{2,127}$/;
 const MAX_MANAGED_CLIENTS = 100;
@@ -95,14 +102,6 @@ export function parseManagedClients(json: string, source: string): ManagedOAuthC
   });
 }
 
-function readBoolean(name: string, raw: string | undefined, fallback: boolean): boolean {
-  if (raw === undefined) return fallback;
-  const value = raw.trim().toLowerCase();
-  if (value === 'true' || value === '1' || value === 'yes') return true;
-  if (value === 'false' || value === '0' || value === 'no') return false;
-  throw new Error(`${name} must be true or false`);
-}
-
 function readConsent(raw: string | undefined): OAuthConsentPolicy {
   if (raw === undefined) return 'required';
   const value = raw.trim().toLowerCase();
@@ -110,10 +109,6 @@ function readConsent(raw: string | undefined): OAuthConsentPolicy {
   throw new Error(`${ENV_LIGHTDASH_TOOLS_OAUTH_CONSENT} must be required or skip`);
 }
 
-/**
- * Resolves the client policy for hosted OAuth. Settings are rejected outside OAuth mode
- * rather than silently ignored.
- */
 function readManagedClientsFile(
   path: string,
   readFile: (path: string) => string,
@@ -127,6 +122,10 @@ function readManagedClientsFile(
   return parseManagedClients(text, ENV_LIGHTDASH_TOOLS_OAUTH_MANAGED_CLIENTS_FILE);
 }
 
+/**
+ * Resolves the client policy for hosted OAuth. Settings are rejected outside OAuth mode
+ * rather than silently ignored.
+ */
 export function resolveOAuthClientPolicy(
   env: NodeJS.ProcessEnv,
   oauthEnabled: boolean,
@@ -148,7 +147,7 @@ export function resolveOAuthClientPolicy(
     return undefined;
   }
 
-  const dynamicRegistration = readBoolean(
+  const dynamicRegistration = parseBooleanEnv(
     ENV_LIGHTDASH_TOOLS_OAUTH_DYNAMIC_REGISTRATION,
     dcrRaw,
     true,

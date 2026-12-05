@@ -170,21 +170,10 @@ describe('oauth broker helpers', () => {
     const store = new InMemoryOAuthBrokerStore();
     const registered = await store.registerClient(['http://127.0.0.1:8787/callback']);
     expect(registered).toBeDefined();
-    expect(
-      await store.isRedirectAllowedForClient(
-        registered!.clientId,
-        'http://127.0.0.1:8787/callback',
-      ),
-    ).toBe(true);
-    expect(
-      await store.isRedirectAllowedForClient(
-        registered!.clientId,
-        'https://attacker.example/callback',
-      ),
-    ).toBe(false);
-    expect(
-      await store.isRedirectAllowedForClient('unknown', 'http://127.0.0.1:8787/callback'),
-    ).toBe(false);
+    expect([...(await store.getClient(registered!.clientId))!.redirectUris]).toEqual([
+      'http://127.0.0.1:8787/callback',
+    ]);
+    expect(await store.getClient('unknown')).toBeUndefined();
   });
 
   it('validates PKCE before consuming so a failed attempt does not burn the code', async () => {

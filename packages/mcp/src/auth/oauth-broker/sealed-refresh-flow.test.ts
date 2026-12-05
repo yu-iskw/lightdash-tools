@@ -41,8 +41,6 @@ function brokerFor(config: McpHttpConfig): OAuthBroker {
   );
 }
 
-const tokenResponse = upstreamResponse;
-
 async function issueTokens(upstreamRefresh = 'ld-refresh-1'): Promise<{
   config: McpHttpConfig;
   refreshToken: string;
@@ -73,7 +71,7 @@ async function issueTokens(upstreamRefresh = 'ld-refresh-1'): Promise<{
   vi.stubGlobal(
     'fetch',
     vi.fn().mockImplementation(async () =>
-      tokenResponse({
+      upstreamResponse({
         access_token: 'ld-access',
         refresh_token: upstreamRefresh,
         expires_in: 3600,
@@ -158,7 +156,7 @@ describe('sealed oauth refresh flow', () => {
     vi.stubGlobal(
       'fetch',
       vi.fn().mockImplementation(async () =>
-        tokenResponse({
+        upstreamResponse({
           access_token: 'ld-access-2',
           refresh_token: 'ld-refresh-2',
           expires_in: 1800,
@@ -221,11 +219,13 @@ describe('sealed oauth refresh flow', () => {
     const fetchMock = vi
       .fn()
       .mockRejectedValueOnce(networkError('ECONNREFUSED'))
-      .mockImplementationOnce(async () => tokenResponse({ error: 'invalid_grant' }, 400))
-      .mockImplementationOnce(async () => tokenResponse({ error: 'temporarily_unavailable' }, 503))
+      .mockImplementationOnce(async () => upstreamResponse({ error: 'invalid_grant' }, 400))
+      .mockImplementationOnce(async () =>
+        upstreamResponse({ error: 'temporarily_unavailable' }, 503),
+      )
       .mockRejectedValueOnce(networkError('ECONNRESET'))
       .mockImplementationOnce(async () =>
-        tokenResponse({
+        upstreamResponse({
           access_token: 'ld-access-3',
           refresh_token: 'ld-refresh-3',
           expires_in: 3600,
@@ -262,7 +262,7 @@ describe('sealed oauth refresh flow', () => {
     vi.stubGlobal(
       'fetch',
       vi.fn().mockImplementation(async () =>
-        tokenResponse({
+        upstreamResponse({
           access_token: 'ld-access-2',
           refresh_token: 'ld-refresh-1',
           expires_in: 3600,

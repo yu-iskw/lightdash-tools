@@ -4,8 +4,14 @@ import { decodeStoreKey } from '../../config/oauth-store-key.js';
 
 import { lightdashTokenOutcome, refreshLightdashAccessToken } from './lightdash-token.js';
 import { McpAccessTokenExpiredError, mintMcpAccessToken } from './mcp-access-token.js';
+import { scopeTokens } from './oauth-params.js';
 import { decryptRefreshToken, encryptRefreshToken, RefreshCryptoError } from './refresh-crypto.js';
-import { ignoreRefreshStoreError, RefreshStoreError, sessionEndMs } from './refresh-store.js';
+import {
+  ignoreRefreshStoreError,
+  RefreshFamilyRevokedError,
+  RefreshStoreError,
+  sessionEndMs,
+} from './refresh-store.js';
 import { openSealedRefreshToken, sealRefreshToken } from './sealed-refresh.js';
 
 import type { McpHttpConfig, OAuthRefreshPolicy } from '../../config/load-mcp-config.js';
@@ -27,7 +33,9 @@ interface TokenEndpointResult {
   body: Record<string, number | string | undefined>;
 }
 
-type AttachRefreshResult = { ok: false } | { ok: true; refreshToken?: string; familyId?: string };
+type AttachRefreshResult =
+  | { ok: false; reason: 'revoked' | 'unavailable' }
+  | { ok: true; refreshToken?: string; familyId?: string };
 
 type Step<T> = { ok: false; error: TokenErrorResult } | { ok: true; value: T };
 
@@ -58,8 +66,9 @@ export function digestOfRefreshToken(token: string): string | undefined {
 
 /**
  * Stores the upstream refresh token from a code exchange and returns the MCP handle.
- * `ok: false` means the store was unavailable; the code stays consumed and the client signs
- * in again. `familyId` is the id already recorded in the code's replay marker.
+ * `ok: false` means the store was unavailable, or the family was revoked by a code replay
+ * that raced this write (stores keep a tombstone and refuse the write). Either way the code
+ * stays consumed. `familyId` is the id already recorded in the code's replay marker.
  */
 export async function attachRefreshToken(input: {
   config: McpHttpConfig;
@@ -103,7 +112,8 @@ export async function attachRefreshToken(input: {
       }),
     );
   } catch (error) {
-    if (error instanceof RefreshStoreError) return { ok: false };
+    if (error instanceof RefreshFamilyRevokedError) return { ok: false, reason: 'revoked' };
+    if (error instanceof RefreshStoreError) return { ok: false, reason: 'unavailable' };
     throw error;
   }
   return { ok: true, refreshToken: minted.token, familyId };
@@ -181,7 +191,7 @@ interface RefreshGrantMatcher {
 
 interface RefreshLifetimePolicy {
   maxSessionSeconds: number;
-  accessMaxSeconds?: number;
+  accessMaxSeconds: number;
 }
 
 const NOT_ROTATED = 'Upstream refresh did not rotate the refresh token';
@@ -200,18 +210,12 @@ function upstreamFailureDescription(outcome: 'rejected' | 'unknown'): string {
     : 'Upstream refresh outcome is unknown. Log in again.';
 }
 
-/** Space-delimited scope tokens, unique and sorted, for subset checks. */
-function scopeTokens(scope: string | undefined): string[] {
-  if (!scope) return [];
-  return [...new Set(scope.split(' ').filter((token) => token.length > 0))].sort();
-}
-
 /**
  * Validates a requested refresh scope against the original grant.
  * Returns the canonical requested scope, undefined when none was requested,
  * or an `invalid_scope` error when it asks for anything not originally granted.
  */
-export function narrowRefreshScope(
+function narrowRefreshScope(
   requested: string | undefined,
   granted: string | undefined,
 ): { ok: false; error: TokenErrorResult } | { ok: true; scope?: string } {
@@ -247,11 +251,7 @@ export async function handleRefreshTokenGrant(input: {
   if (!refresh) return unsupportedGrantType();
 
   const nowMs = input.nowMs ?? Date.now();
-  const match: RefreshGrantMatcher = {
-    resource: input.resource,
-    clientId: input.clientId,
-    scope: input.scope,
-  };
+  const match: RefreshGrantMatcher = input;
   if (refresh.kind === 'sealed') {
     return handleSealedRefreshTokenGrant({
       config: input.config,
@@ -365,9 +365,13 @@ async function rotateRefreshGrant(input: {
   refresh: OAuthRefreshPolicy;
   nowMs: number;
 }): Promise<TokenEndpointResult> {
-  const rotated = await refreshUpstream(input.config, input.store, input.digest, input.record, {
-    upstreamRefresh: input.upstreamRefresh,
-  });
+  const rotated = await refreshUpstream(
+    input.config,
+    input.store,
+    input.digest,
+    input.record,
+    input.upstreamRefresh,
+  );
   if (!rotated.ok) return rotated.error;
   if (!rotatesRefreshToken(rotated.value, input.upstreamRefresh)) {
     await revokeQuietly(input.store, input.record.familyId);
@@ -397,8 +401,6 @@ async function rotateRefreshGrant(input: {
 
 /** Conservative upstream access lifetime when Lightdash omits `expires_in`. */
 export const DEFAULT_UPSTREAM_ACCESS_SECONDS = 3600;
-/** Default independent cap for access tokens of refresh-enabled grants (RFC §3.1). */
-export const DEFAULT_OAUTH_ACCESS_MAX_SECONDS = 900;
 
 /**
  * Access-token expiry for a refresh-enabled grant: the earliest of the upstream token's
@@ -412,8 +414,7 @@ export function cappedExpiryMs(
   upstreamExpiresIn: number | undefined,
 ): number {
   const upstreamEnd = nowMs + (upstreamExpiresIn ?? DEFAULT_UPSTREAM_ACCESS_SECONDS) * 1000;
-  const accessCapEnd =
-    nowMs + (refresh.accessMaxSeconds ?? DEFAULT_OAUTH_ACCESS_MAX_SECONDS) * 1000;
+  const accessCapEnd = nowMs + refresh.accessMaxSeconds * 1000;
   return Math.min(
     upstreamEnd,
     accessCapEnd,
@@ -444,10 +445,10 @@ async function refreshUpstream(
   store: RefreshStore,
   digest: string,
   record: RefreshStoreRecord,
-  input: { upstreamRefresh: string },
+  upstreamRefresh: string,
 ): Promise<Step<RotatedUpstream>> {
   try {
-    return { ok: true, value: await refreshLightdashAccessToken(config, input.upstreamRefresh) };
+    return { ok: true, value: await refreshLightdashAccessToken(config, upstreamRefresh) };
   } catch (error) {
     const outcome = lightdashTokenOutcome(error);
     if (outcome === undefined) throw error;
@@ -463,7 +464,8 @@ async function refreshUpstream(
   }
 }
 
-async function revokeQuietly(store: RefreshStore, familyId: string): Promise<void> {
+/** Revokes a refresh family, ignoring store outages (the tombstone write is best effort). */
+export async function revokeQuietly(store: RefreshStore, familyId: string): Promise<void> {
   await ignoreRefreshStoreError(store.revokeFamily(familyId));
 }
 

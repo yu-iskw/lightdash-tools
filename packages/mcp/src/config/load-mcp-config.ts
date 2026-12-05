@@ -58,7 +58,7 @@ import { decodeStoreKey } from './oauth-store-key.js';
 import { assertObsoleteEnvRejected } from './obsolete-env.js';
 import { resolvePromptContextPolicy, type PromptContextPolicy } from './prompt-context-policy.js';
 import { requirePublicUrl } from './public-url.js';
-import { readEnv } from './read-env.js';
+import { parseBooleanEnv, readEnv } from './read-env.js';
 
 import type { McpAuthMode } from '../auth/auth-mode.js';
 
@@ -131,13 +131,6 @@ function parseCsv(value: string | undefined): string[] {
     .split(',')
     .map((s) => s.trim())
     .filter(Boolean);
-}
-
-function parseBooleanEnv(name: string, value: string | undefined, defaultValue: boolean): boolean {
-  if (value === undefined) return defaultValue;
-  if (value === '1' || value === 'true' || value === 'yes') return true;
-  if (value === '0' || value === 'false' || value === 'no') return false;
-  throw new Error(`Invalid ${name}: ${value}. Expected 1, true, yes, 0, false, or no.`);
 }
 
 function inferAuthMode(params: {
@@ -504,8 +497,12 @@ const MAX_ACCESS_MAX_SECONDS = 3600;
 const DEFAULT_ACCESS_MAX_SECONDS = 900;
 
 function assertExperimentalSealedAccepted(env: NodeJS.ProcessEnv): void {
-  const accepted = readEnv(ENV_LIGHTDASH_TOOLS_OAUTH_ALLOW_EXPERIMENTAL_SEALED, env);
-  if (accepted === 'true') {
+  const accepted = parseBooleanEnv(
+    ENV_LIGHTDASH_TOOLS_OAUTH_ALLOW_EXPERIMENTAL_SEALED,
+    readEnv(ENV_LIGHTDASH_TOOLS_OAUTH_ALLOW_EXPERIMENTAL_SEALED, env),
+    false,
+  );
+  if (accepted) {
     console.warn(
       `Warning: ${ENV_LIGHTDASH_TOOLS_OAUTH_STORE}=sealed is experimental. A copied sealed refresh ` +
         'token can be replayed until the session cap unless the upstream Lightdash grant detects ' +

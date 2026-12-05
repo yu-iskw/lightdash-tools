@@ -60,12 +60,10 @@ describe('InMemoryOAuthBrokerStore', () => {
     // The family id is recorded at take time, before the refresh record is written.
     expect((await store.takeCode(issued!.code, () => true, 'family-1')).status).toBe('ok');
     expect(await store.getCode(issued!.code)).toBeUndefined();
-    expect(await store.codeReplayed(issued!.code)).toBe(false);
     expect(await store.takeCode(issued!.code, () => true)).toEqual({
       status: 'replayed',
       familyId: 'family-1',
     });
-    expect(await store.codeReplayed(issued!.code)).toBe(true);
   });
 
   it('expires codes and replay markers at the code TTL boundary', async () => {
@@ -111,12 +109,9 @@ describe('InMemoryOAuthBrokerStore', () => {
     const store = new InMemoryOAuthBrokerStore();
     const client = await store.registerClient(['http://127.0.0.1:8787/cb']);
     expect(client).toBeDefined();
-    expect(
-      await store.isRedirectAllowedForClient(client!.clientId, 'http://127.0.0.1:8787/cb'),
-    ).toBe(true);
-    expect(
-      await store.isRedirectAllowedForClient(client!.clientId, 'https://evil.example/cb'),
-    ).toBe(false);
+    expect([...(await store.getClient(client!.clientId))!.redirectUris]).toEqual([
+      'http://127.0.0.1:8787/cb',
+    ]);
   });
 
   it('enforces maxPending after cleanup', async () => {

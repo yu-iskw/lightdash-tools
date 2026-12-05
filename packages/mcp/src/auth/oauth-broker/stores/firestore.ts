@@ -2,6 +2,7 @@ import { Firestore } from '@google-cloud/firestore';
 
 import {
   ignoreRefreshStoreError,
+  RefreshFamilyRevokedError,
   RefreshStoreError,
   sessionEndMs,
   withClose,
@@ -117,7 +118,7 @@ class FirestoreRefreshStore implements RefreshStore {
     await this.failAsStore(async () => {
       await this.documents.runTransaction(async (tx) => {
         const revoked = await tx.get(revokedDocId(record.familyId));
-        if (revoked) throw new RefreshStoreError('Refresh family is revoked');
+        if (revoked) throw new RefreshFamilyRevokedError();
         await tx.set(handleDigest, toDocument(record, null));
       });
     });
