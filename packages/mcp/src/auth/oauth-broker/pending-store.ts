@@ -178,14 +178,17 @@ export interface OAuthBrokerStore {
   /**
    * One-time code consume guarded by `accept` (redirect, client, resource, PKCE).
    * A rejected request leaves the code redeemable. A redeemed code becomes a short-lived
-   * replay marker so reuse is detected (RFC 6749 §4.1.2).
+   * replay marker so reuse is detected (RFC 6749 §4.1.2). `familyId` is the refresh family
+   * this redemption will create; it is in the marker from the start, so a replay that races
+   * the refresh-store write still learns what to revoke.
    */
   takeCode(
     code: string,
     accept: (issued: IssuedAuthorizationCode) => boolean,
+    familyId?: string,
   ): Promise<TakeCodeResult>;
-  /** Links a redeemed code to the refresh family it created, so a replay can revoke it. */
-  recordCodeFamily(code: string, familyId: string): Promise<void>;
+  /** True when a redeemed code has since been replayed (checked after issuance completes). */
+  codeReplayed(code: string): Promise<boolean>;
   /** Peek without consuming (tests / diagnostics). Prefer takeCode for grant paths. */
   getCode(code: string): Promise<IssuedAuthorizationCode | undefined>;
   deleteCode(code: string): Promise<void>;
@@ -197,7 +200,10 @@ export class InMemoryOAuthBrokerStore implements OAuthBrokerStore {
   private readonly pendingByBrokerState = new Map<string, PendingAuthorization>();
   private readonly codes = new Map<string, IssuedAuthorizationCode>();
   /** Redeemed code → (family, redeemedAt). Kept for the code TTL to detect replay. */
-  private readonly redeemedCodes = new Map<string, { familyId?: string; redeemedAt: number }>();
+  private readonly redeemedCodes = new Map<
+    string,
+    { familyId?: string; redeemedAt: number; replayed: boolean }
+  >();
   private readonly consentTtlMs: number;
   private readonly maxConsents: number;
   private readonly clients = new Map<string, RegisteredClient>();
@@ -395,24 +401,25 @@ export class InMemoryOAuthBrokerStore implements OAuthBrokerStore {
   async takeCode(
     code: string,
     accept: (issued: IssuedAuthorizationCode) => boolean,
+    familyId?: string,
   ): Promise<TakeCodeResult> {
     this.cleanup();
     const redeemed = this.redeemedCodes.get(code);
     if (redeemed) {
+      redeemed.replayed = true;
       return redeemed.familyId === undefined
         ? { status: 'replayed' }
         : { status: 'replayed', familyId: redeemed.familyId };
     }
     const result = takeIf(this.codes, code, accept);
     if (result.status === 'ok') {
-      this.redeemedCodes.set(code, { redeemedAt: Date.now() });
+      this.redeemedCodes.set(code, { familyId, redeemedAt: Date.now(), replayed: false });
     }
     return result;
   }
 
-  async recordCodeFamily(code: string, familyId: string): Promise<void> {
-    const redeemed = this.redeemedCodes.get(code);
-    if (redeemed) redeemed.familyId = familyId;
+  async codeReplayed(code: string): Promise<boolean> {
+    return this.redeemedCodes.get(code)?.replayed === true;
   }
 
   /** Peek at an issued code without consuming it. */

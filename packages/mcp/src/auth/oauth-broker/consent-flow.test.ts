@@ -170,8 +170,31 @@ describe('broker consent (default policy: open DCR, consent required)', () => {
     const crossSite = await postConsent(broker, body, { 'sec-fetch-site': 'cross-site', cookie });
     expect(crossSite.statusCode).toBe(403);
 
+    const nullCrossSite = await postConsent(broker, body, {
+      origin: 'null',
+      'sec-fetch-site': 'cross-site',
+      cookie,
+    });
+    expect(nullCrossSite.statusCode).toBe(403);
+    const nullNoFetchSite = await postConsent(broker, body, { origin: 'null', cookie });
+    expect(nullNoFetchSite.statusCode).toBe(403);
+
     const ok = await postConsent(broker, body, { 'sec-fetch-site': 'same-origin', cookie });
     expect(ok.statusCode).toBe(302);
+  });
+
+  it('accepts the consent form POST a browser sends under Referrer-Policy: no-referrer', async () => {
+    const broker = createOAuthBroker(config());
+    const clientId = await register(broker);
+    const page = await get(broker, authorizeUrl(clientId));
+    expect(page.headers['Referrer-Policy']).toBe('no-referrer');
+    const body = `consent_id=${encodeURIComponent(consentIdFrom(page.text)!)}&decision=approve`;
+    const approved = await postConsent(broker, body, {
+      origin: 'null',
+      'sec-fetch-site': 'same-origin',
+      cookie: cookieHeaderFrom(page),
+    });
+    expect(approved.statusCode).toBe(302);
   });
 
   it('redirects a denial to the client with access_denied, state and iss', async () => {
@@ -311,6 +334,42 @@ describe('broker consent skipped by policy (managed clients only)', () => {
     expect(page.statusCode).toBe(200);
     expect(page.text).toContain('<strong>Claude Code</strong>');
     expect(page.text).toContain('registered by your administrator');
+  });
+});
+
+describe('consent policy changes while the page is open', () => {
+  it('does not redirect a denial to a client that is no longer allowed', async () => {
+    const policy: OAuthClientPolicy = { ...MANAGED_SKIP, consent: 'required' };
+    const broker = createOAuthBroker(config(policy));
+    const page = await get(broker, authorizeUrl('claude-code'));
+    policy.managedClients = [];
+    const denied = await postConsent(
+      broker,
+      `consent_id=${encodeURIComponent(consentIdFrom(page.text)!)}&decision=deny`,
+      { origin: TEST_ISSUER_ORIGIN, cookie: cookieHeaderFrom(page) },
+    );
+    expect(denied.statusCode).toBe(400);
+    expect(denied.headers.Location).toBeUndefined();
+  });
+});
+
+describe('JSON token requests', () => {
+  it('rejects a singleton parameter sent as a JSON array, with no-store', async () => {
+    const broker = createOAuthBroker(config());
+    const res = mockRes();
+    await broker.handle(
+      mockReq(
+        'POST',
+        '/oauth/token',
+        JSON.stringify({ grant_type: ['authorization_code'], code: 'x' }),
+        'application/json',
+      ),
+      res,
+      '/oauth/token',
+    );
+    expect(res.statusCode).toBe(400);
+    expect(res.body).toMatchObject({ error: 'invalid_request' });
+    expect(res.headers['Cache-Control']).toBe('no-store');
   });
 });
 

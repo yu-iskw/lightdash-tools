@@ -108,11 +108,16 @@ export function parseLightdashTokenResponse(body: unknown): LightdashTokenRespon
   };
 }
 
+/** First string `code` on the error or its `cause` chain (bounded: chains can be cyclic). */
 function errorCode(error: unknown): string | undefined {
-  if (typeof error !== 'object' || error === null) return undefined;
-  const { code, cause } = error as { code?: unknown; cause?: unknown };
-  if (typeof code === 'string') return code;
-  return cause === error ? undefined : errorCode(cause);
+  let current = error;
+  for (let depth = 0; depth < 8; depth++) {
+    if (typeof current !== 'object' || current === null) return undefined;
+    const { code, cause } = current as { code?: unknown; cause?: unknown };
+    if (typeof code === 'string') return code;
+    current = cause;
+  }
+  return undefined;
 }
 
 /** Maps a thrown `fetch` failure to what it proves about upstream processing. */

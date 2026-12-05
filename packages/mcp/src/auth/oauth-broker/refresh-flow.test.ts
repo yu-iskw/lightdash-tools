@@ -49,7 +49,36 @@ function config(): McpHttpConfig {
   });
 }
 
-async function issueBrokerTokens(upstream: { access: string; refresh: string }): Promise<{
+const REDIRECT_URI = 'http://127.0.0.1:8787/callback';
+
+async function redeemCode(
+  broker: ReturnType<typeof createOAuthBroker>,
+  input: { clientId: string; code: string; verifier: string },
+): Promise<ReturnType<typeof mockRes>> {
+  const res = mockRes();
+  await broker.handle(
+    mockReq(
+      'POST',
+      '/oauth/token',
+      new URLSearchParams({
+        grant_type: 'authorization_code',
+        code: input.code,
+        redirect_uri: REDIRECT_URI,
+        client_id: input.clientId,
+        code_verifier: input.verifier,
+        resource: RESOURCE,
+      }).toString(),
+    ),
+    res,
+    '/oauth/token',
+  );
+  return res;
+}
+
+async function issueBrokerTokens(
+  upstream: { access: string; refresh: string },
+  options: { store?: InMemoryRefreshStore; redeem?: boolean } = {},
+): Promise<{
   config: McpHttpConfig;
   store: InMemoryRefreshStore;
   accessToken: string;
@@ -60,7 +89,7 @@ async function issueBrokerTokens(upstream: { access: string; refresh: string }):
   broker: ReturnType<typeof createOAuthBroker>;
 }> {
   const httpConfig = config();
-  const store = new InMemoryRefreshStore();
+  const store = options.store ?? new InMemoryRefreshStore();
   const broker = createOAuthBroker(httpConfig, undefined, store);
   const redirectUri = 'http://127.0.0.1:8787/callback';
   const verifier = 'test-verifier-value-1234567890-abcdefghijklmnop';
@@ -96,24 +125,20 @@ async function issueBrokerTokens(upstream: { access: string; refresh: string }):
 
   const callbackRes = await completeCallback(broker, authorized);
   const code = new URL(String(callbackRes.headers.Location)).searchParams.get('code');
+  if (options.redeem === false) {
+    return {
+      config: httpConfig,
+      store,
+      accessToken: '',
+      refreshToken: '',
+      clientId,
+      code: code!,
+      verifier,
+      broker,
+    };
+  }
 
-  const tokenRes = mockRes();
-  await broker.handle(
-    mockReq(
-      'POST',
-      '/oauth/token',
-      new URLSearchParams({
-        grant_type: 'authorization_code',
-        code: code!,
-        redirect_uri: redirectUri,
-        client_id: clientId,
-        code_verifier: verifier,
-        resource: RESOURCE,
-      }).toString(),
-    ),
-    tokenRes,
-    '/oauth/token',
-  );
+  const tokenRes = await redeemCode(broker, { clientId, code: code!, verifier });
   expect(tokenRes.statusCode).toBe(200);
   const body = tokenRes.body as { access_token: string; refresh_token: string };
   return {
@@ -323,6 +348,36 @@ describe('oauth refresh flow', () => {
     expect(afterReplay.status).toBe(400);
     expect(afterReplay.body.error).toBe('invalid_grant');
     expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('revokes the family when a code replay races the refresh-store write', async () => {
+    let releasePut: () => void = () => undefined;
+    const gate = new Promise<void>((resolve) => {
+      releasePut = resolve;
+    });
+    class SlowStore extends InMemoryRefreshStore {
+      override async put(...args: Parameters<InMemoryRefreshStore['put']>): Promise<void> {
+        await gate;
+        return super.put(...args);
+      }
+    }
+    const store = new SlowStore();
+    const flow = await issueBrokerTokens(
+      { access: 'ld-access', refresh: 'ld-refresh-1' },
+      { store, redeem: false },
+    );
+
+    const original = redeemCode(flow.broker, flow);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    const replay = await redeemCode(flow.broker, flow);
+    expect((replay.body as { error: string }).error).toBe('invalid_grant');
+    releasePut();
+
+    // The legitimate redemption finishes after the replay: it must not hand out a live family.
+    const first = await original;
+    expect(first.statusCode).toBe(400);
+    expect((first.body as { error: string }).error).toBe('invalid_grant');
+    expect(JSON.stringify(first.body)).not.toContain('ldmcpr1');
   });
 
   it('drops the consumed handle when the broker token cannot be minted', async () => {

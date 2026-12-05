@@ -2,7 +2,7 @@
  * Strict OAuth request parameter handling (RFC §5.1).
  *
  * Form encoding is primary. JSON bodies stay accepted for existing clients but follow the
- * same rules: a singleton parameter that appears twice (or as a JSON array) is rejected
+ * same rules: a singleton parameter that appears twice, or as a JSON array, is rejected
  * before any state is touched, so `params.get()` can never silently pick one of them.
  */
 
@@ -32,6 +32,8 @@ const SINGLETON_PARAMS = [
   'decision',
   'client_name',
 ] as const;
+
+const SINGLETON_SET: ReadonlySet<string> = new Set(SINGLETON_PARAMS);
 
 /** Longest single parameter value accepted (tokens are well under this). */
 const MAX_PARAM_LENGTH = 16 * 1024;
@@ -90,24 +92,35 @@ function appendJsonValueToParams(params: URLSearchParams, key: string, value: un
   }
 }
 
-function invalidRequest(res: ServerResponse, description: string): undefined {
-  sendJson(res, 400, { error: 'invalid_request', error_description: description });
+function invalidRequest(
+  res: ServerResponse,
+  description: string,
+  headers?: Record<string, string>,
+): undefined {
+  sendJson(res, 400, { error: 'invalid_request', error_description: description }, headers);
   return undefined;
 }
 
-function jsonParams(res: ServerResponse, rawBuf: Buffer): URLSearchParams | undefined {
+function jsonParams(
+  res: ServerResponse,
+  rawBuf: Buffer,
+  headers?: Record<string, string>,
+): URLSearchParams | undefined {
   let parsed: unknown;
   try {
     parsed = parseJsonBody(rawBuf);
   } catch {
-    return invalidRequest(res, 'Invalid JSON body');
+    return invalidRequest(res, 'Invalid JSON body', headers);
   }
   if (parsed === undefined) return new URLSearchParams();
   if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
-    return invalidRequest(res, 'Invalid JSON body');
+    return invalidRequest(res, 'Invalid JSON body', headers);
   }
   const params = new URLSearchParams();
   for (const [key, value] of Object.entries(parsed as Record<string, unknown>)) {
+    if (Array.isArray(value) && SINGLETON_SET.has(key)) {
+      return invalidRequest(res, `Parameter ${key} must be a single value`, headers);
+    }
     appendJsonValueToParams(params, key, value);
   }
   return params;
@@ -131,7 +144,7 @@ export async function readOAuthParams(
     rawBuf.length === 0
       ? new URLSearchParams()
       : contentType.includes('application/json')
-        ? jsonParams(res, rawBuf)
+        ? jsonParams(res, rawBuf, headers)
         : new URLSearchParams(rawBuf.toString('utf8'));
   if (!params) return undefined;
 

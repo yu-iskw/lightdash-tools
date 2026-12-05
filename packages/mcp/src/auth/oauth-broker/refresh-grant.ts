@@ -58,13 +58,15 @@ export function digestOfRefreshToken(token: string): string | undefined {
 
 /**
  * Stores the upstream refresh token from a code exchange and returns the MCP handle.
- * `ok: false` means the store was unavailable and the authorization code should be restored.
+ * `ok: false` means the store was unavailable; the code stays consumed and the client signs
+ * in again. `familyId` is the id already recorded in the code's replay marker.
  */
 export async function attachRefreshToken(input: {
   config: McpHttpConfig;
   refreshStore?: RefreshStore;
   issued: IssuedAuthorizationCode;
   nowMs: number;
+  familyId?: string;
 }): Promise<AttachRefreshResult> {
   const refresh = input.config.oauthRefresh;
   if (!refresh) return { ok: true };
@@ -90,7 +92,7 @@ export async function attachRefreshToken(input: {
   if (!input.refreshStore) return { ok: true };
 
   const minted = mintRefreshHandle();
-  const familyId = randomUUID();
+  const familyId = input.familyId ?? randomUUID();
   try {
     await input.refreshStore.put(
       minted.digest,

@@ -69,6 +69,15 @@ describe('Lightdash token client', () => {
     expect(await outcomeOf(refreshLightdashAccessToken(config, 'old'))).toBe(outcome);
   });
 
+  it('classifies a cyclic cause chain without a code as unknown instead of overflowing', async () => {
+    const a = new TypeError('fetch failed') as TypeError & { cause?: unknown };
+    const b = new Error('inner') as Error & { cause?: unknown };
+    a.cause = b;
+    b.cause = a;
+    vi.stubGlobal('fetch', vi.fn().mockRejectedValue(a));
+    expect(await outcomeOf(refreshLightdashAccessToken(config, 'old'))).toBe('unknown');
+  });
+
   it('treats an abort/timeout without a code as unknown', async () => {
     vi.stubGlobal(
       'fetch',

@@ -91,11 +91,18 @@ export function flowCookieMatches(
 /**
  * Cross-site POST defence in addition to SameSite=Lax: an `Origin` header, when present,
  * must be the issuer origin; a browser-reported `Sec-Fetch-Site` must not be cross-site.
+ *
+ * The consent page is served with `Referrer-Policy: no-referrer`, and the Fetch spec makes
+ * browsers send `Origin: null` for a non-CORS POST under that policy. The page's own form
+ * therefore arrives as `Origin: null`; accept it only when the browser also reports
+ * `Sec-Fetch-Site: same-origin`.
  */
 export function isSameOriginPost(req: IncomingMessage, issuerOrigin: string): boolean {
   const origin = req.headers.origin;
-  if (typeof origin === 'string' && origin !== issuerOrigin) return false;
   const site = req.headers['sec-fetch-site'];
+  if (typeof origin === 'string' && origin !== issuerOrigin) {
+    if (origin !== 'null' || site !== 'same-origin') return false;
+  }
   if (typeof site === 'string' && site !== 'same-origin' && site !== 'none') return false;
   return true;
 }

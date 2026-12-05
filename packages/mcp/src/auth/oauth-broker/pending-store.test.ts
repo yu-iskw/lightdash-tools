@@ -57,13 +57,15 @@ describe('InMemoryOAuthBrokerStore', () => {
     expect((await store.takeCode(issued!.code, () => false)).status).toBe('rejected');
     expect((await store.getCode(issued!.code))?.accessToken).toBe('tok');
 
-    expect((await store.takeCode(issued!.code, () => true)).status).toBe('ok');
+    // The family id is recorded at take time, before the refresh record is written.
+    expect((await store.takeCode(issued!.code, () => true, 'family-1')).status).toBe('ok');
     expect(await store.getCode(issued!.code)).toBeUndefined();
-    await store.recordCodeFamily(issued!.code, 'family-1');
+    expect(await store.codeReplayed(issued!.code)).toBe(false);
     expect(await store.takeCode(issued!.code, () => true)).toEqual({
       status: 'replayed',
       familyId: 'family-1',
     });
+    expect(await store.codeReplayed(issued!.code)).toBe(true);
   });
 
   it('expires codes and replay markers at the code TTL boundary', async () => {

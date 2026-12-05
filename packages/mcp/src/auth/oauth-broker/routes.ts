@@ -1,3 +1,5 @@
+import { randomUUID } from 'node:crypto';
+
 import { listEnabledProfilePaths } from '../../config/enabled-profiles.js';
 import {
   OAUTH_AUTHORIZATION_SERVER_METADATA_PATH,
@@ -420,6 +422,13 @@ async function handleAuthorizePost(
 
   const consent = taken.value;
   const clearConsent = clearFlowCookie('consent', consent.consentId);
+  // Policy may have changed while the page was open (client removed, DCR turned off):
+  // neither approval nor denial may then redirect to that client.
+  const client = await resolveClient(ctx, consent.clientId);
+  if (!client || !clientAllowsRedirect(client, consent.redirectUri)) {
+    sendBrowserError(res, 400, 'This application is no longer allowed.', [clearConsent]);
+    return;
+  }
   if (decision === 'deny') {
     redirectToClient(
       ctx,
@@ -431,12 +440,6 @@ async function handleAuthorizePost(
     return;
   }
 
-  // Policy may have changed while the page was open (client removed, DCR turned off).
-  const client = await resolveClient(ctx, consent.clientId);
-  if (!client || !clientAllowsRedirect(client, consent.redirectUri)) {
-    sendBrowserError(res, 400, 'This application is no longer allowed.', [clearConsent]);
-    return;
-  }
   await startUpstreamAuthorization(ctx, res, authorizationRequestOf(consent), [clearConsent]);
 }
 
@@ -628,7 +631,7 @@ function invalidClient(): TokenErrorResult {
 async function validateTokenGrant(
   ctx: BrokerContext,
   params: URLSearchParams,
-): Promise<TokenErrorResult | { issued: IssuedAuthorizationCode }> {
+): Promise<TokenErrorResult | { issued: IssuedAuthorizationCode; familyId?: string }> {
   const request = parseTokenGrantRequest(params, Boolean(ctx.config.oauthRefresh));
   if ('status' in request) return request;
 
@@ -636,6 +639,8 @@ async function validateTokenGrant(
 
   // Validate before consuming: a bad verifier, redirect, client or resource does not burn
   // the code, and nothing is ever restored after a consume (RFC §8).
+  const familyId =
+    ctx.refreshStore && ctx.config.oauthRefresh?.kind !== 'sealed' ? randomUUID() : undefined;
   const taken = await ctx.store.takeCode(
     request.code,
     (candidate) =>
@@ -643,6 +648,7 @@ async function validateTokenGrant(
       candidate.clientId === request.clientId &&
       candidate.resource === request.resource &&
       verifyPkce(request.codeVerifier, candidate.codeChallenge, candidate.codeChallengeMethod),
+    familyId,
   );
   if (taken.status === 'replayed') {
     // RFC 6749 §4.1.2: revoke what the code produced when possible. Broker access tokens
@@ -655,7 +661,7 @@ async function validateTokenGrant(
   }
   // Missing and mismatched codes get the same answer so a caller learns nothing new.
   if (taken.status !== 'ok') return invalidGrant(INVALID_CODE);
-  return { issued: taken.value };
+  return { issued: taken.value, familyId };
 }
 
 async function handleToken(
@@ -682,13 +688,14 @@ async function handleToken(
     return;
   }
 
-  await sendAuthorizationCodeToken(ctx, res, grant.issued);
+  await sendAuthorizationCodeToken(ctx, res, grant.issued, grant.familyId);
 }
 
 async function sendAuthorizationCodeToken(
   ctx: BrokerContext,
   res: ServerResponse,
   issued: IssuedAuthorizationCode,
+  familyId: string | undefined,
 ): Promise<void> {
   const { config, refreshStore } = ctx;
   const nowMs = Date.now();
@@ -699,16 +706,23 @@ async function sendAuthorizationCodeToken(
     ? cappedExpiryMs(nowMs, nowMs, config.oauthRefresh, (upstreamEndMs - nowMs) / 1000)
     : upstreamEndMs;
   const attached = config.oauthRefresh
-    ? await attachRefreshToken({ config, refreshStore, issued, nowMs })
+    ? await attachRefreshToken({ config, refreshStore, issued, nowMs, familyId })
     : { ok: true as const };
+  // A replay during the store write may have revoked the family before it existed (a store
+  // may then refuse the write). Revoke again by the take-time id and answer invalid_grant.
+  if (await ctx.store.codeReplayed(issued.code)) {
+    if (familyId !== undefined && refreshStore) {
+      await ignoreRefreshStoreError(refreshStore.revokeFamily(familyId));
+    }
+    const replayed = invalidGrant(INVALID_CODE);
+    sendTokenJson(res, replayed.status, replayed.body);
+    return;
+  }
   if (!attached.ok) {
     // The code is already consumed and is not restored; the client signs in again.
     const busy = unavailable('Refresh store is unavailable');
     sendTokenJson(res, busy.status, busy.body);
     return;
-  }
-  if (attached.familyId !== undefined) {
-    await ctx.store.recordCodeFamily(issued.code, attached.familyId);
   }
 
   await sendMintedAccessToken({
