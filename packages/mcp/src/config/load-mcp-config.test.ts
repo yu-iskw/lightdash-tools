@@ -21,6 +21,10 @@ import {
   ENV_LIGHTDASH_TOOLS_MCP_SHARED_KEY,
   ENV_LIGHTDASH_TOOLS_MCP_VALIDATE_TOKEN,
   ENV_LIGHTDASH_TOOLS_MCP_MAX_SESSION_SECONDS,
+  ENV_LIGHTDASH_TOOLS_OAUTH_ACCESS_MAX_SECONDS,
+  ENV_LIGHTDASH_TOOLS_OAUTH_ALLOW_EXPERIMENTAL_SEALED,
+  ENV_LIGHTDASH_TOOLS_OAUTH_CONSENT,
+  ENV_LIGHTDASH_TOOLS_OAUTH_DYNAMIC_REGISTRATION,
   ENV_LIGHTDASH_TOOLS_OAUTH_CLIENT_ID,
   ENV_LIGHTDASH_TOOLS_OAUTH_CLIENT_SECRET,
   ENV_LIGHTDASH_TOOLS_OAUTH_STORE,
@@ -438,14 +442,75 @@ describe('loadMcpHttpConfig', () => {
     expect(config.allowedOrigins).toEqual([]);
   });
 
-  it('loads sealed refresh without a store key or connection', () => {
+  it('loads sealed refresh only with explicit experimental risk acceptance', () => {
     setOAuthCreds();
     process.env[ENV_LIGHTDASH_TOOLS_OAUTH_STORE] = 'sealed';
+    expect(() => loadMcpHttpConfig()).toThrow(ENV_LIGHTDASH_TOOLS_OAUTH_ALLOW_EXPERIMENTAL_SEALED);
+
+    process.env[ENV_LIGHTDASH_TOOLS_OAUTH_ALLOW_EXPERIMENTAL_SEALED] = 'true';
     expect(() => loadMcpHttpConfig()).toThrow(ENV_LIGHTDASH_TOOLS_MCP_MAX_SESSION_SECONDS);
+
+    process.env[ENV_LIGHTDASH_TOOLS_MCP_MAX_SESSION_SECONDS] = '604801';
+    expect(() => loadMcpHttpConfig()).toThrow('from 1 to 604800');
 
     process.env[ENV_LIGHTDASH_TOOLS_MCP_MAX_SESSION_SECONDS] = '604800';
     const config = loadMcpHttpConfig();
-    expect(config.oauthRefresh).toEqual({ kind: 'sealed', maxSessionSeconds: 604800 });
+    expect(config.oauthRefresh).toEqual({
+      kind: 'sealed',
+      maxSessionSeconds: 604800,
+      accessMaxSeconds: 900,
+    });
+    expect(console.warn).toHaveBeenCalledWith(expect.stringContaining('experimental'));
+  });
+
+  it('bounds the access cap and rejects refresh-only settings without a store', () => {
+    setOAuthCreds();
+    process.env[ENV_LIGHTDASH_TOOLS_OAUTH_ACCESS_MAX_SECONDS] = '900';
+    expect(() => loadMcpHttpConfig()).toThrow(
+      `${ENV_LIGHTDASH_TOOLS_OAUTH_ACCESS_MAX_SECONDS} requires`,
+    );
+
+    process.env[ENV_LIGHTDASH_TOOLS_OAUTH_STORE] = 'redis';
+    process.env[ENV_LIGHTDASH_TOOLS_OAUTH_STORE_KEY] = Buffer.alloc(32, 4).toString('base64');
+    process.env[ENV_LIGHTDASH_TOOLS_MCP_MAX_SESSION_SECONDS] = '7776000';
+    process.env[ENV_LIGHTDASH_TOOLS_OAUTH_STORE_REDIS_URL] = 'redis://localhost:6379';
+    expect(loadMcpHttpConfig().oauthRefresh?.accessMaxSeconds).toBe(900);
+
+    for (const bad of ['59', '3601', '1.5']) {
+      process.env[ENV_LIGHTDASH_TOOLS_OAUTH_ACCESS_MAX_SECONDS] = bad;
+      expect(() => loadMcpHttpConfig()).toThrow(ENV_LIGHTDASH_TOOLS_OAUTH_ACCESS_MAX_SECONDS);
+    }
+    process.env[ENV_LIGHTDASH_TOOLS_OAUTH_ACCESS_MAX_SECONDS] = '60';
+    expect(loadMcpHttpConfig().oauthRefresh?.accessMaxSeconds).toBe(60);
+
+    process.env[ENV_LIGHTDASH_TOOLS_MCP_MAX_SESSION_SECONDS] = '7776001';
+    expect(() => loadMcpHttpConfig()).toThrow('from 1 to 7776000');
+  });
+
+  it('defaults to open registration with mandatory consent', () => {
+    setOAuthCreds();
+    expect(loadMcpHttpConfig().oauthClientPolicy).toEqual({
+      dynamicRegistration: true,
+      consent: 'required',
+      managedClients: [],
+    });
+  });
+
+  it('refuses to skip consent while dynamic registration is enabled', () => {
+    setOAuthCreds();
+    process.env[ENV_LIGHTDASH_TOOLS_OAUTH_CONSENT] = 'skip';
+    expect(() => loadMcpHttpConfig()).toThrow(
+      `${ENV_LIGHTDASH_TOOLS_OAUTH_DYNAMIC_REGISTRATION}=false`,
+    );
+    process.env[ENV_LIGHTDASH_TOOLS_OAUTH_CONSENT] = 'sometimes';
+    expect(() => loadMcpHttpConfig()).toThrow('required or skip');
+  });
+
+  it('rejects client policy settings outside OAuth mode', () => {
+    process.env.LIGHTDASH_URL = 'https://app.lightdash.cloud';
+    process.env[ENV_LIGHTDASH_TOOLS_MCP_SHARED_KEY] = 'shared';
+    process.env[ENV_LIGHTDASH_TOOLS_OAUTH_CONSENT] = 'required';
+    expect(() => loadMcpHttpConfig()).toThrow('requires hosted OAuth credentials');
   });
 
   it('rejects an unknown refresh store kind', () => {

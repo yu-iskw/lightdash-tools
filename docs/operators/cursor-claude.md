@@ -77,7 +77,8 @@ Clients/gateways may send `X-Lightdash-Project: <projectUuid>` so the MCP proces
 
 ## Troubleshooting
 
-- `invalid_client` / `Unknown client_id` after an MCP process restart → Claude Code keeps the saved `client_id`. `LIGHTDASH_TOOLS_OAUTH_STORE=sealed` keeps that id inside the client id itself. A Postgres, Redis, or Firestore store reads the registration back. When the store is unset, the registration lives only in that process. Run `claude mcp logout <name>`, then log in again so Claude calls `/oauth/register`.
+- Sign-in opens an **Allow access to Lightdash?** page on the MCP host before Lightdash → this is the broker consent page (ADR-0040). Approve, then sign in to Lightdash in the same browser. "Approve the request in the same browser" or "Finish signing in in the same browser" means cookies were blocked or the flow switched browsers; start the sign-in again. Operators can skip the page only for managed clients ([mcp-oauth.md](mcp-oauth.md#consent-and-client-policy)).
+- `invalid_client` / `Unknown client_id` after an MCP process restart → Claude Code keeps the saved `client_id`. `LIGHTDASH_TOOLS_OAUTH_STORE=sealed` (experimental; also needs `LIGHTDASH_TOOLS_OAUTH_ALLOW_EXPERIMENTAL_SEALED=true`) keeps that id inside the client id itself. A Postgres, Redis, or Firestore store reads the registration back. When the store is unset, the registration lives only in that process. Run `claude mcp logout <name>`, then log in again so Claude calls `/oauth/register`.
 - `401` without `resource_metadata` → server not in OAuth mode (missing client credentials / public URL).
 - OAuth redirect errors → confirm Lightdash app redirect is exactly `{PUBLIC_URL}/oauth/callback`.
 - Discovery fails → open `/.well-known/oauth-protected-resource` and `/.well-known/oauth-authorization-server` on the MCP host.

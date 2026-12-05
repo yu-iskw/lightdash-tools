@@ -59,5 +59,6 @@ Vocabulary: living product term is **profile**. The MCP protocol uses Host / Cli
 36. [MCP OAuth optional refresh with pluggable server-side store](0037-mcp-oauth-optional-refresh-with-pluggable-store.md)
 37. [MCP OAuth sealed refresh without a store](0038-mcp-oauth-sealed-refresh-without-a-store.md)
 38. [MCP playbooks exported as Skills (SEP-2640)](0039-mcp-playbooks-exported-as-skills.md)
+39. [MCP OAuth broker consent policy and fail-closed refresh](0040-mcp-oauth-broker-consent-policy-and-fail-closed-refresh.md)
 
 Number **16** is unused in the binding set (former pluggable Redis/ephemeral store; superseded by 0019).

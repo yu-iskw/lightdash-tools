@@ -33,6 +33,8 @@ import {
   ENV_LIGHTDASH_TOOLS_MCP_TOKEN_VALIDATION_CACHE_TTL_MS,
   ENV_LIGHTDASH_TOOLS_MCP_VALIDATE_TOKEN,
   ENV_LIGHTDASH_TOOLS_MCP_MAX_SESSION_SECONDS,
+  ENV_LIGHTDASH_TOOLS_OAUTH_ACCESS_MAX_SECONDS,
+  ENV_LIGHTDASH_TOOLS_OAUTH_ALLOW_EXPERIMENTAL_SEALED,
   ENV_LIGHTDASH_TOOLS_OAUTH_CLIENT_ID,
   ENV_LIGHTDASH_TOOLS_OAUTH_CLIENT_SECRET,
   ENV_LIGHTDASH_TOOLS_OAUTH_STORE,
@@ -51,6 +53,7 @@ import {
   OAUTH_CALLBACK_PATH,
 } from './env.js';
 import { normalizeLightdashUrl, normalizePublicUrl, isLocalHttpOrigin } from './normalize-url.js';
+import { resolveOAuthClientPolicy, type OAuthClientPolicy } from './oauth-client-policy.js';
 import { decodeStoreKey } from './oauth-store-key.js';
 import { assertObsoleteEnvRejected } from './obsolete-env.js';
 import { resolvePromptContextPolicy, type PromptContextPolicy } from './prompt-context-policy.js';
@@ -195,6 +198,8 @@ export interface OAuthRefreshPolicy {
   /** Base64 store key. Decode with `decodeStoreKey` at use. */
   key: SecretString;
   maxSessionSeconds: number;
+  /** Independent cap on each broker access token (RFC §3.1; default 900). */
+  accessMaxSeconds: number;
 }
 
 /**
@@ -203,7 +208,7 @@ export interface OAuthRefreshPolicy {
  * `sealed` keeps the upstream refresh token inside the MCP refresh token.
  */
 export type OAuthRefreshConfig =
-  | { kind: 'sealed'; maxSessionSeconds: number }
+  | { kind: 'sealed'; maxSessionSeconds: number; accessMaxSeconds: number }
   | (OAuthRefreshPolicy & {
       kind: 'firestore';
       firestoreProjectId: string;
@@ -233,6 +238,8 @@ export interface McpHttpConfig {
   oauthClientSecret?: SecretString;
   /** Set when optional refresh is enabled (a store, or sealed tokens). */
   oauthRefresh?: OAuthRefreshConfig;
+  /** Client registration and consent policy. Set in OAuth mode; defaults to DCR + consent. */
+  oauthClientPolicy?: OAuthClientPolicy;
   allowedOrigins: string[];
   maxBodyBytes: number;
   requiredScopes: string[];
@@ -440,13 +447,28 @@ function resolveOAuthRefresh(
   authMode: McpAuthMode,
 ): OAuthRefreshConfig | undefined {
   const kindRaw = readEnv(ENV_LIGHTDASH_TOOLS_OAUTH_STORE, env);
-  if (kindRaw === undefined) return undefined;
+  if (kindRaw === undefined) {
+    for (const name of [
+      ENV_LIGHTDASH_TOOLS_OAUTH_ALLOW_EXPERIMENTAL_SEALED,
+      ENV_LIGHTDASH_TOOLS_OAUTH_ACCESS_MAX_SECONDS,
+    ]) {
+      if (readEnv(name, env) !== undefined) {
+        throw new Error(`${name} requires ${ENV_LIGHTDASH_TOOLS_OAUTH_STORE} to be set`);
+      }
+    }
+    return undefined;
+  }
 
   if (authMode !== MCP_AUTH_MODE_LIGHTDASH_OAUTH) {
     throw new Error(`${ENV_LIGHTDASH_TOOLS_OAUTH_STORE} requires hosted OAuth credentials`);
   }
   if (kindRaw === 'sealed') {
-    return { kind: 'sealed', maxSessionSeconds: readMaxSessionSeconds(env) };
+    assertExperimentalSealedAccepted(env);
+    return {
+      kind: 'sealed',
+      maxSessionSeconds: readMaxSessionSeconds(env, MAX_SEALED_SESSION_SECONDS),
+      accessMaxSeconds: readAccessMaxSeconds(env),
+    };
   }
   if (!isOAuthRefreshStoreKind(kindRaw)) {
     throw new Error(
@@ -461,24 +483,69 @@ function resolveOAuthRefresh(
     throw new Error(`${ENV_LIGHTDASH_TOOLS_OAUTH_STORE_KEY} must be a base64-encoded 32-byte key`);
   }
 
-  const maxSessionSeconds = readMaxSessionSeconds(env);
-  return refreshConfigForKind(kindRaw, { key: new SecretString(keyRaw), maxSessionSeconds }, env);
+  const maxSessionSeconds = readMaxSessionSeconds(env, MAX_STORE_SESSION_SECONDS);
+  return refreshConfigForKind(
+    kindRaw,
+    {
+      key: new SecretString(keyRaw),
+      maxSessionSeconds,
+      accessMaxSeconds: readAccessMaxSeconds(env),
+    },
+    env,
+  );
 }
 
-function readMaxSessionSeconds(env: NodeJS.ProcessEnv): number {
+/** Persistent refresh session ceiling: 90 days (RFC §3.1 standard enterprise bound). */
+const MAX_STORE_SESSION_SECONDS = 90 * 24 * 60 * 60;
+/** Experimental sealed refresh session ceiling: 7 days (RFC §3.1). */
+const MAX_SEALED_SESSION_SECONDS = 7 * 24 * 60 * 60;
+const MIN_ACCESS_MAX_SECONDS = 60;
+const MAX_ACCESS_MAX_SECONDS = 3600;
+const DEFAULT_ACCESS_MAX_SECONDS = 900;
+
+function assertExperimentalSealedAccepted(env: NodeJS.ProcessEnv): void {
+  const accepted = readEnv(ENV_LIGHTDASH_TOOLS_OAUTH_ALLOW_EXPERIMENTAL_SEALED, env);
+  if (accepted === 'true') {
+    console.warn(
+      `Warning: ${ENV_LIGHTDASH_TOOLS_OAUTH_STORE}=sealed is experimental. A copied sealed refresh ` +
+        'token can be replayed until the session cap unless the upstream Lightdash grant detects ' +
+        'reuse. This is a risk acceptance, not a supported production configuration.',
+    );
+    return;
+  }
+  throw new Error(
+    `${ENV_LIGHTDASH_TOOLS_OAUTH_STORE}=sealed is experimental: it has no local refresh replay ` +
+      `protection. Set ${ENV_LIGHTDASH_TOOLS_OAUTH_ALLOW_EXPERIMENTAL_SEALED}=true to accept the ` +
+      'risk, or use a persistent store (firestore, postgres, redis).',
+  );
+}
+
+function readMaxSessionSeconds(env: NodeJS.ProcessEnv, ceiling: number): number {
   const maxRaw = requireRefreshEnv(ENV_LIGHTDASH_TOOLS_MCP_MAX_SESSION_SECONDS, env);
   const maxSessionSeconds = parsePositiveIntegerEnv(
     ENV_LIGHTDASH_TOOLS_MCP_MAX_SESSION_SECONDS,
     maxRaw,
   );
-  if (
-    !Number.isSafeInteger(maxSessionSeconds) ||
-    maxSessionSeconds < 1 ||
-    maxSessionSeconds > 3_153_600_000
-  ) {
-    throw new Error(`${ENV_LIGHTDASH_TOOLS_MCP_MAX_SESSION_SECONDS} must be a positive integer`);
+  if (maxSessionSeconds < 1 || maxSessionSeconds > ceiling) {
+    throw new Error(
+      `${ENV_LIGHTDASH_TOOLS_MCP_MAX_SESSION_SECONDS} must be an integer from 1 to ${ceiling} ` +
+        `for ${ENV_LIGHTDASH_TOOLS_OAUTH_STORE}=${readEnv(ENV_LIGHTDASH_TOOLS_OAUTH_STORE, env)}`,
+    );
   }
   return maxSessionSeconds;
+}
+
+function readAccessMaxSeconds(env: NodeJS.ProcessEnv): number {
+  const raw = readEnv(ENV_LIGHTDASH_TOOLS_OAUTH_ACCESS_MAX_SECONDS, env);
+  if (raw === undefined) return DEFAULT_ACCESS_MAX_SECONDS;
+  const value = parsePositiveIntegerEnv(ENV_LIGHTDASH_TOOLS_OAUTH_ACCESS_MAX_SECONDS, raw);
+  if (value < MIN_ACCESS_MAX_SECONDS || value > MAX_ACCESS_MAX_SECONDS) {
+    throw new Error(
+      `${ENV_LIGHTDASH_TOOLS_OAUTH_ACCESS_MAX_SECONDS} must be an integer from ` +
+        `${MIN_ACCESS_MAX_SECONDS} to ${MAX_ACCESS_MAX_SECONDS}`,
+    );
+  }
+  return value;
 }
 
 function refreshConfigForKind(
@@ -607,6 +674,7 @@ export function loadMcpHttpConfig(
     sharedKey: sharedKeyRaw ? new SecretString(sharedKeyRaw) : undefined,
     ...resolveOAuthCredentials(authMode, oauthClientId, oauthClientSecretRaw),
     oauthRefresh: resolveOAuthRefresh(env, authMode),
+    oauthClientPolicy: resolveOAuthClientPolicy(env, authMode === MCP_AUTH_MODE_LIGHTDASH_OAUTH),
     allowedOrigins,
     maxBodyBytes: readNumberEnv(
       env,

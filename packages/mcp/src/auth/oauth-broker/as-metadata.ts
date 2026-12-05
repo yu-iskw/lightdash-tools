@@ -6,12 +6,15 @@ export interface AuthorizationServerMetadata {
   issuer: string;
   authorization_endpoint: string;
   token_endpoint: string;
-  registration_endpoint: string;
+  /** Present only while dynamic client registration is enabled. */
+  registration_endpoint?: string;
   response_types_supported: string[];
   grant_types_supported: string[];
   code_challenge_methods_supported: string[];
   token_endpoint_auth_methods_supported: string[];
   scopes_supported: string[];
+  /** RFC 9207: every authorization response (success or error) carries `iss`. */
+  authorization_response_iss_parameter_supported: boolean;
 }
 
 export function brokerGrantTypes(config: McpHttpConfig): string[] {
@@ -32,11 +35,14 @@ export function buildBrokerAuthorizationServerMetadata(
     issuer,
     authorization_endpoint: `${issuer}${OAUTH_AUTHORIZE_PATH}`,
     token_endpoint: `${tokenOrigin}${OAUTH_TOKEN_PATH}`,
-    registration_endpoint: `${tokenOrigin}${OAUTH_REGISTER_PATH}`,
+    ...((config.oauthClientPolicy?.dynamicRegistration ?? true)
+      ? { registration_endpoint: `${tokenOrigin}${OAUTH_REGISTER_PATH}` }
+      : {}),
     response_types_supported: ['code'],
     grant_types_supported: brokerGrantTypes(config),
     code_challenge_methods_supported: ['S256'],
     token_endpoint_auth_methods_supported: ['none'],
     scopes_supported: config.scopesSupported,
+    authorization_response_iss_parameter_supported: true,
   };
 }

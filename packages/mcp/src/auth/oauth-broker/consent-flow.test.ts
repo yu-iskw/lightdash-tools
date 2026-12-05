@@ -1,0 +1,348 @@
+import { createHash } from 'node:crypto';
+
+import { SecretString } from '@lightdash-tools/client';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+
+import { makeTestMcpHttpConfig } from '../../config/test-mcp-http-config.js';
+
+import { escapeHtml, isSameOriginPost, renderConsentPage } from './consent.js';
+import { createOAuthBroker } from './routes.js';
+import {
+  authorizeAndApprove,
+  completeCallback,
+  consentIdFrom,
+  cookieHeaderFrom,
+  mockReq,
+  mockRes,
+  setCookies,
+  TEST_ISSUER_ORIGIN,
+  upstreamResponse,
+  type MockResponse,
+} from './test-broker-flow.js';
+
+import type { McpHttpConfig } from '../../config/load-mcp-config.js';
+import type { OAuthClientPolicy } from '../../config/oauth-client-policy.js';
+import type { OAuthBroker } from './routes.js';
+
+const RESOURCE = 'https://mcp.example.com/semantic-layer/v1/mcp';
+const VERIFIER = 'consent-flow-verifier-0123456789-abcdefghijklmnop';
+const CHALLENGE = createHash('sha256').update(VERIFIER).digest('base64url');
+const LOOPBACK = 'http://127.0.0.1:8787/callback';
+
+function config(policy?: OAuthClientPolicy): McpHttpConfig {
+  return makeTestMcpHttpConfig({
+    oauthClientId: 'ld-client',
+    oauthClientSecret: new SecretString('ld-secret'),
+    requiredScopes: [],
+    scopesSupported: [],
+    ...(policy ? { oauthClientPolicy: policy } : {}),
+  });
+}
+
+const MANAGED_SKIP: OAuthClientPolicy = {
+  dynamicRegistration: false,
+  consent: 'skip',
+  managedClients: [
+    { clientId: 'claude-code', clientName: 'Claude Code', redirectUris: [LOOPBACK] },
+  ],
+};
+
+function authorizeUrl(clientId: string, redirectUri = LOOPBACK, extra = ''): string {
+  return (
+    `/oauth/authorize?response_type=code&client_id=${encodeURIComponent(clientId)}` +
+    `&redirect_uri=${encodeURIComponent(redirectUri)}` +
+    `&code_challenge=${CHALLENGE}&code_challenge_method=S256` +
+    `&resource=${encodeURIComponent(RESOURCE)}&state=client-state${extra}`
+  );
+}
+
+async function register(broker: OAuthBroker, redirectUri = LOOPBACK): Promise<string> {
+  const res = mockRes();
+  await broker.handle(
+    mockReq('POST', '/oauth/register', `redirect_uris=${encodeURIComponent(redirectUri)}`),
+    res,
+    '/oauth/register',
+  );
+  expect(res.statusCode).toBe(201);
+  return (res.body as { client_id: string }).client_id;
+}
+
+async function get(broker: OAuthBroker, url: string): Promise<MockResponse> {
+  const res = mockRes();
+  await broker.handle(mockReq('GET', url), res, url.split('?')[0]!);
+  return res;
+}
+
+async function postConsent(
+  broker: OAuthBroker,
+  body: string,
+  headers: Record<string, string>,
+): Promise<MockResponse> {
+  const res = mockRes();
+  await broker.handle(
+    mockReq('POST', '/oauth/authorize', body, 'application/x-www-form-urlencoded', headers),
+    res,
+    '/oauth/authorize',
+  );
+  return res;
+}
+
+function location(res: MockResponse): URL {
+  return new URL(String(res.headers.Location));
+}
+
+describe('broker consent (default policy: open DCR, consent required)', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  });
+
+  it('answers authorize with a hardened consent page instead of redirecting to Lightdash', async () => {
+    const fetchMock = vi.fn();
+    vi.stubGlobal('fetch', fetchMock);
+    const broker = createOAuthBroker(config());
+    const clientId = await register(broker);
+
+    const page = await get(broker, authorizeUrl(clientId));
+    expect(page.statusCode).toBe(200);
+    expect(page.headers.Location).toBeUndefined();
+    expect(page.headers['Content-Type']).toBe('text/html; charset=utf-8');
+    expect(page.headers['Cache-Control']).toBe('no-store');
+    expect(page.headers['X-Frame-Options']).toBe('DENY');
+    expect(page.headers['Referrer-Policy']).toBe('no-referrer');
+    expect(page.headers['X-Content-Type-Options']).toBe('nosniff');
+    const csp = String(page.headers['Content-Security-Policy']);
+    expect(csp).toContain("default-src 'none'");
+    expect(csp).toContain("frame-ancestors 'none'");
+    expect(page.text).not.toContain('<script');
+    expect(page.text).toContain('An unverified application');
+    expect(page.text).toContain(LOOPBACK);
+    expect(page.text).toContain(RESOURCE);
+
+    const [cookie] = setCookies(page);
+    expect(cookie).toMatch(/^__Host-ldmcp-consent-[0-9a-f]{16}=/);
+    expect(cookie).toContain('Secure');
+    expect(cookie).toContain('HttpOnly');
+    expect(cookie).toContain('SameSite=Lax');
+    expect(cookie).toContain('Path=/');
+    expect(cookie).not.toContain('Domain=');
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('rejects an approval without the consent cookie and keeps the consent usable', async () => {
+    const broker = createOAuthBroker(config());
+    const clientId = await register(broker);
+    const page = await get(broker, authorizeUrl(clientId));
+    const consentId = consentIdFrom(page.text)!;
+    const body = `consent_id=${encodeURIComponent(consentId)}&decision=approve`;
+
+    // Confused deputy: a victim's browser POSTs with an attacker's consent id but no cookie.
+    const forged = await postConsent(broker, body, { origin: TEST_ISSUER_ORIGIN });
+    expect(forged.statusCode).toBe(400);
+    expect(forged.headers.Location).toBeUndefined();
+
+    const approved = await postConsent(broker, body, {
+      origin: TEST_ISSUER_ORIGIN,
+      cookie: cookieHeaderFrom(page),
+    });
+    expect(approved.statusCode).toBe(302);
+    expect(location(approved).origin).toBe('https://app.lightdash.cloud');
+    const cookies = setCookies(approved);
+    expect(cookies.some((c) => /^__Host-ldmcp-consent-[0-9a-f]{16}=;/.test(c))).toBe(true);
+    expect(cookies.some((c) => /^__Host-ldmcp-auth-[0-9a-f]{16}=[^;]+;/.test(c))).toBe(true);
+
+    const replay = await postConsent(broker, body, {
+      origin: TEST_ISSUER_ORIGIN,
+      cookie: cookieHeaderFrom(page),
+    });
+    expect(replay.statusCode).toBe(400);
+  });
+
+  it('rejects cross-origin and cross-site approval posts', async () => {
+    const broker = createOAuthBroker(config());
+    const clientId = await register(broker);
+    const page = await get(broker, authorizeUrl(clientId));
+    const body = `consent_id=${encodeURIComponent(consentIdFrom(page.text)!)}&decision=approve`;
+    const cookie = cookieHeaderFrom(page);
+
+    const crossOrigin = await postConsent(broker, body, { origin: 'https://evil.example', cookie });
+    expect(crossOrigin.statusCode).toBe(403);
+    const crossSite = await postConsent(broker, body, { 'sec-fetch-site': 'cross-site', cookie });
+    expect(crossSite.statusCode).toBe(403);
+
+    const ok = await postConsent(broker, body, { 'sec-fetch-site': 'same-origin', cookie });
+    expect(ok.statusCode).toBe(302);
+  });
+
+  it('redirects a denial to the client with access_denied, state and iss', async () => {
+    const broker = createOAuthBroker(config());
+    const clientId = await register(broker);
+    const denied = await authorizeAndApprove(broker, authorizeUrl(clientId), { decision: 'deny' });
+    expect(denied.res.statusCode).toBe(302);
+    const target = location(denied.res);
+    expect(target.origin + target.pathname).toBe(LOOPBACK);
+    expect(target.searchParams.get('error')).toBe('access_denied');
+    expect(target.searchParams.get('state')).toBe('client-state');
+    expect(target.searchParams.get('iss')).toBe(TEST_ISSUER_ORIGIN);
+  });
+
+  it('binds the callback to the approving browser without burning the pending flow', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi
+        .fn()
+        .mockImplementation(async () =>
+          upstreamResponse({ access_token: 'ld-access', expires_in: 3600, token_type: 'Bearer' }),
+        ),
+    );
+    const broker = createOAuthBroker(config());
+    const clientId = await register(broker);
+    const approved = await authorizeAndApprove(broker, authorizeUrl(clientId));
+
+    const otherBrowser = await completeCallback(broker, { ...approved, authCookie: '' });
+    expect(otherBrowser.statusCode).toBe(400);
+    expect(otherBrowser.headers['Content-Type']).toBe('text/html; charset=utf-8');
+
+    const done = await completeCallback(broker, approved);
+    expect(done.statusCode).toBe(302);
+    const target = location(done);
+    expect(target.searchParams.get('code')).toBeTruthy();
+    expect(target.searchParams.get('state')).toBe('client-state');
+    expect(target.searchParams.get('iss')).toBe(TEST_ISSUER_ORIGIN);
+    expect(setCookies(done).some((c) => /^__Host-ldmcp-auth-[0-9a-f]{16}=;/.test(c))).toBe(true);
+  });
+
+  it('maps upstream errors to fixed codes and drops the upstream description', async () => {
+    const broker = createOAuthBroker(config());
+    const clientId = await register(broker);
+
+    const denied = await completeCallback(
+      broker,
+      await authorizeAndApprove(broker, authorizeUrl(clientId)),
+      'error=access_denied&error_description=%3Cb%3Ephish%3C%2Fb%3E',
+    );
+    expect(location(denied).searchParams.get('error')).toBe('access_denied');
+    expect(location(denied).searchParams.get('error_description')).toBeNull();
+
+    const other = await completeCallback(
+      broker,
+      await authorizeAndApprove(broker, authorizeUrl(clientId)),
+      'error=temporarily_unavailable&error_description=leak',
+    );
+    expect(location(other).searchParams.get('error')).toBe('server_error');
+    expect(String(other.headers.Location)).not.toContain('leak');
+  });
+
+  it('rejects duplicated authorize parameters before showing a page', async () => {
+    const broker = createOAuthBroker(config());
+    const clientId = await register(broker);
+    const res = await get(broker, authorizeUrl(clientId, LOOPBACK, '&state=second'));
+    expect(res.statusCode).toBe(400);
+    expect(res.body).toMatchObject({ error: 'invalid_request' });
+
+    const twoResources = await get(
+      broker,
+      authorizeUrl(clientId, LOOPBACK, `&resource=${encodeURIComponent(RESOURCE)}`),
+    );
+    expect(twoResources.statusCode).toBe(400);
+  });
+
+  it('advertises RFC 9207 iss support and the registration endpoint', async () => {
+    const broker = createOAuthBroker(config());
+    const res = await get(broker, '/.well-known/oauth-authorization-server');
+    expect(res.body).toMatchObject({
+      authorization_response_iss_parameter_supported: true,
+      registration_endpoint: `${TEST_ISSUER_ORIGIN}/oauth/register`,
+    });
+  });
+});
+
+describe('broker consent skipped by policy (managed clients only)', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('redirects a managed client straight to Lightdash with a browser binding', async () => {
+    const broker = createOAuthBroker(config(MANAGED_SKIP));
+    const res = await get(broker, authorizeUrl('claude-code'));
+    expect(res.statusCode).toBe(302);
+    expect(location(res).origin).toBe('https://app.lightdash.cloud');
+    expect(setCookies(res).some((c) => c.startsWith('__Host-ldmcp-auth-'))).toBe(true);
+
+    const post = await postConsent(broker, 'consent_id=x&decision=approve', {});
+    expect(post.statusCode).toBe(405);
+  });
+
+  it('accepts loopback port variation but not a different path or host', async () => {
+    const broker = createOAuthBroker(config(MANAGED_SKIP));
+    const otherPort = await get(
+      broker,
+      authorizeUrl('claude-code', 'http://127.0.0.1:53111/callback'),
+    );
+    expect(otherPort.statusCode).toBe(302);
+
+    for (const uri of ['http://127.0.0.1:8787/other', 'http://localhost:8787/callback']) {
+      const res = await get(broker, authorizeUrl('claude-code', uri));
+      expect(res.statusCode).toBe(400);
+    }
+  });
+
+  it('turns off registration and unknown clients', async () => {
+    const broker = createOAuthBroker(config(MANAGED_SKIP));
+    const reg = mockRes();
+    await broker.handle(
+      mockReq('POST', '/oauth/register', `redirect_uris=${encodeURIComponent(LOOPBACK)}`),
+      reg,
+      '/oauth/register',
+    );
+    expect(reg.statusCode).toBe(404);
+
+    const unknown = await get(broker, authorizeUrl('someone-else'));
+    expect(unknown.statusCode).toBe(400);
+    expect(unknown.body).toMatchObject({ error: 'invalid_client' });
+
+    const metadata = await get(broker, '/.well-known/oauth-authorization-server');
+    expect(metadata.body).not.toHaveProperty('registration_endpoint');
+  });
+
+  it('shows the operator-verified name when a managed client still needs consent', async () => {
+    const broker = createOAuthBroker(config({ ...MANAGED_SKIP, consent: 'required' }));
+    const page = await get(broker, authorizeUrl('claude-code'));
+    expect(page.statusCode).toBe(200);
+    expect(page.text).toContain('<strong>Claude Code</strong>');
+    expect(page.text).toContain('registered by your administrator');
+  });
+});
+
+describe('consent helpers', () => {
+  it('escapes every untrusted value on the page', () => {
+    const html = renderConsentPage(
+      {
+        consentId: '"><script>x</script>',
+        formAction: 'https://mcp.example.com/oauth/authorize',
+        client: { clientId: 'c', verifiedName: '<img src=x onerror=alert(1)>' },
+        redirectUri: 'myapp://cb?a=<b>&c="d"',
+        lightdashUrl: 'https://app.lightdash.cloud',
+        resource: RESOURCE,
+        scope: "mcp:read'",
+      },
+      'nonce',
+    );
+    expect(html).not.toContain('<script>x');
+    expect(html).not.toContain('<img');
+    expect(html).toContain('&lt;img src=x onerror=alert(1)&gt;');
+    expect(html).toContain('&quot;d&quot;');
+    expect(html).toContain('mcp:read&#39;');
+    expect(escapeHtml(`&<>"'`)).toBe('&amp;&lt;&gt;&quot;&#39;');
+  });
+
+  it('accepts posts without Origin or Sec-Fetch-Site headers (non-browser or legacy agents)', () => {
+    expect(isSameOriginPost(mockReq('POST', '/oauth/authorize'), TEST_ISSUER_ORIGIN)).toBe(true);
+    expect(
+      isSameOriginPost(
+        mockReq('POST', '/oauth/authorize', undefined, undefined, { 'sec-fetch-site': 'none' }),
+        TEST_ISSUER_ORIGIN,
+      ),
+    ).toBe(true);
+  });
+});

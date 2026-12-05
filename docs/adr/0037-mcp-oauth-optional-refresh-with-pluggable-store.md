@@ -6,6 +6,8 @@ Date: 2026-12-01
 
 Proposed
 
+[ADR-0040](0040-mcp-oauth-broker-consent-policy-and-fail-closed-refresh.md) replaces the retry rule: an upstream refresh outcome that is not provably undelivered revokes the family. It also caps the session at 90 days and requires `client_id` and `resource` on refresh.
+
 [ADR-0038](0038-mcp-oauth-sealed-refresh-without-a-store.md) adds a store-free sealed mode and corrects the reuse claim below. Lightdash revokes a refresh family on reuse for agent-connection grants. A plain OAuth refresh token is stored with `family_uuid` null, so reuse rejects that token and leaves the rotated token alive. The MCP store in this ADR still revokes its own family. Sealed mode does not.
 
 Supersedes the refresh-storage parts of [19. MCP stateless protocol core without Redis ephemeral store](0019-mcp-stateless-protocol-core-without-redis-ephemeral-store.md) and the "not persisted" rule in [26. MCP OAuth uses a dual-leg, resource-bound token boundary](0026-mcp-oauth-dual-leg-token-boundary.md).

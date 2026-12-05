@@ -78,6 +78,7 @@ describe('sealed client directory', () => {
       codeChallenge: 'challenge',
       codeChallengeMethod: 'S256',
       resource: 'https://mcp.example/mcp',
+      browserBindingDigest: 'digest',
     });
     await store.issueCode(pending!, { accessToken: 'access' });
     expect(puts).toEqual([client!.clientId]);
