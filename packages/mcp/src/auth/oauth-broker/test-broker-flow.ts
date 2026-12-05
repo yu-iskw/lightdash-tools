@@ -42,7 +42,7 @@ export function mockRes(): MockResponse {
     },
     headersSent: false,
     setHeader(name: string, value: string) {
-      state.headers[name] = value;
+      Object.assign(state.headers, { [name]: value });
     },
     writeHead(code: number, headers?: Record<string, string[] | number | string | undefined>) {
       state.statusCode = code;

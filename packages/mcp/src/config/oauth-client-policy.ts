@@ -109,6 +109,11 @@ function readConsent(raw: string | undefined): OAuthConsentPolicy {
   throw new Error(`${ENV_LIGHTDASH_TOOLS_OAUTH_CONSENT} must be required or skip`);
 }
 
+function readUtf8File(path: string): string {
+  // eslint-disable-next-line security/detect-non-literal-fs-filename -- operator-configured LIGHTDASH_TOOLS_OAUTH_MANAGED_CLIENTS_FILE, read once at startup
+  return readFileSync(path, 'utf8');
+}
+
 function readManagedClientsFile(
   path: string,
   readFile: (path: string) => string,
@@ -129,7 +134,7 @@ function readManagedClientsFile(
 export function resolveOAuthClientPolicy(
   env: NodeJS.ProcessEnv,
   oauthEnabled: boolean,
-  readFile: (path: string) => string = (path) => readFileSync(path, 'utf8'),
+  readFile: (path: string) => string = readUtf8File,
 ): OAuthClientPolicy | undefined {
   const dcrRaw = readEnv(ENV_LIGHTDASH_TOOLS_OAUTH_DYNAMIC_REGISTRATION, env);
   const consentRaw = readEnv(ENV_LIGHTDASH_TOOLS_OAUTH_CONSENT, env);
