@@ -9,8 +9,8 @@ const context = {
   handleDigest: 'digest-a',
   familyId: 'family-a',
   clientId: 'client-a',
+  clientKind: 'dynamic' as const,
   resource: 'https://mcp.example.com/semantic-layer/v1/mcp',
-  scope: 'mcp:read',
   firstIssuedAtMs: 1_700_000_000_000,
 };
 

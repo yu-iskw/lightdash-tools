@@ -22,6 +22,7 @@ function sample(familyId: string, token = 'cipher'): RefreshStoreRecord {
     familyId,
     firstIssuedAtMs: 1_700_000_000_000,
     clientId: 'client',
+    clientKind: 'dynamic',
     resource: 'https://mcp.example.com/semantic-layer/v1/mcp',
     encryptedRefreshToken: token,
   };

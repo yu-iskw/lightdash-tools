@@ -1,5 +1,4 @@
-import { createHash, randomBytes } from 'node:crypto';
-import { EventEmitter } from 'node:events';
+import { randomBytes } from 'node:crypto';
 
 import { SecretString } from '@lightdash-tools/client';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -7,18 +6,25 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { makeTestMcpHttpConfig } from '../../config/test-mcp-http-config.js';
 
 import { buildBrokerAuthorizationServerMetadata } from './as-metadata.js';
-import { createSealedClientDirectory, InMemoryClientKv } from './client-directory.js';
+import { createEncryptedClientDirectory, InMemoryClientKv } from './client-directory.js';
 import {
   buildLightdashAuthorizeUrl,
   exchangeLightdashAuthorizationCode,
 } from './lightdash-token.js';
 import { verifyMcpAccessToken } from './mcp-access-token.js';
 import { InMemoryOAuthBrokerStore } from './pending-store.js';
-import { verifyPkce } from './pkce.js';
+import { s256Challenge, verifyPkce } from './pkce.js';
 import { createOAuthBroker } from './routes.js';
+import {
+  authorizeAndApprove,
+  completeCallback,
+  mockReq,
+  mockRes,
+  registerReq,
+  upstreamResponse,
+} from './test-broker-flow.js';
 
 import type { McpHttpConfig } from '../../config/load-mcp-config.js';
-import type { IncomingMessage, ServerResponse } from 'node:http';
 
 const RESOURCE = 'https://mcp.example.com/semantic-layer/v1/mcp';
 
@@ -35,70 +41,6 @@ function baseConfig(overrides: Partial<McpHttpConfig> = {}): McpHttpConfig {
   });
 }
 
-function mockRes(): ServerResponse & {
-  statusCode: number;
-  body: unknown;
-  headers: Record<string, string[] | number | string | undefined>;
-} {
-  const state = {
-    statusCode: 0,
-    body: undefined as unknown,
-    headers: {} as Record<string, string[] | number | string | undefined>,
-  };
-  const res = {
-    get statusCode() {
-      return state.statusCode;
-    },
-    get body() {
-      return state.body;
-    },
-    get headers() {
-      return state.headers;
-    },
-    writeHead(code: number, headers?: Record<string, string[] | number | string | undefined>) {
-      state.statusCode = code;
-      state.headers = { ...state.headers, ...headers };
-      return res;
-    },
-    end(chunk?: Buffer | string) {
-      if (chunk !== undefined) {
-        const text = typeof chunk === 'string' ? chunk : chunk.toString('utf8');
-        try {
-          state.body = JSON.parse(text) as unknown;
-        } catch {
-          state.body = text;
-        }
-      }
-      return res;
-    },
-  };
-  return res as unknown as ServerResponse & typeof state;
-}
-
-function mockReq(
-  method: string,
-  url: string,
-  body?: string,
-  contentType = 'application/x-www-form-urlencoded',
-  extraHeaders?: Record<string, string>,
-): IncomingMessage {
-  const req = new EventEmitter() as EventEmitter & IncomingMessage;
-  req.method = method;
-  req.url = url;
-  req.headers = {
-    host: 'mcp.example.com',
-    ...(body !== undefined ? { 'content-type': contentType } : {}),
-    ...extraHeaders,
-  };
-  queueMicrotask(() => {
-    if (body !== undefined) {
-      req.emit('data', Buffer.from(body, 'utf8'));
-    }
-    req.emit('end');
-  });
-  return req;
-}
-
 function authorizeUrl(clientId: string, redirectUri: string, challenge: string): string {
   return (
     `/oauth/authorize?response_type=code&client_id=${encodeURIComponent(clientId)}` +
@@ -113,8 +55,11 @@ describe('oauth broker helpers', () => {
     vi.restoreAllMocks();
   });
 
-  it('builds downstream Lightdash authorize URL without MCP resource/scope passthrough', () => {
-    const url = buildLightdashAuthorizeUrl(baseConfig(), { state: 'broker-state' });
+  it('builds downstream Lightdash authorize URL with its own PKCE and no MCP passthrough', () => {
+    const url = buildLightdashAuthorizeUrl(baseConfig(), {
+      state: 'broker-state',
+      codeVerifier: 'upstream-verifier',
+    });
     const parsed = new URL(url);
     expect(parsed.origin + parsed.pathname).toBe(
       'https://app.lightdash.cloud/api/v1/oauth/authorize',
@@ -122,16 +67,15 @@ describe('oauth broker helpers', () => {
     expect(parsed.searchParams.get('client_id')).toBe('ld-client');
     expect(parsed.searchParams.get('redirect_uri')).toBe('https://mcp.example.com/oauth/callback');
     expect(parsed.searchParams.get('state')).toBe('broker-state');
-    expect(parsed.searchParams.get('code_challenge')).toBeNull();
+    // The broker's own S256 challenge (RFC 7636), never the MCP client's.
+    expect(parsed.searchParams.get('code_challenge')).toBe(s256Challenge('upstream-verifier'));
+    expect(parsed.searchParams.get('code_challenge_method')).toBe('S256');
     expect(parsed.searchParams.get('resource')).toBeNull();
     expect(parsed.searchParams.get('scope')).toBeNull();
   });
 
   it('publishes AS metadata pointing at broker endpoints', () => {
-    const metadata = buildBrokerAuthorizationServerMetadata(
-      baseConfig(),
-      'https://mcp.example.com',
-    );
+    const metadata = buildBrokerAuthorizationServerMetadata(baseConfig());
     expect(metadata.issuer).toBe('https://mcp.example.com');
     expect(metadata.authorization_endpoint).toBe('https://mcp.example.com/oauth/authorize');
     expect(metadata.token_endpoint).toBe('https://mcp.example.com/oauth/token');
@@ -139,26 +83,13 @@ describe('oauth broker helpers', () => {
     expect(metadata.grant_types_supported).toEqual(['authorization_code']);
   });
 
-  it('moves token and DCR onto an extra invoke origin while issuer stays public', () => {
-    const metadata = buildBrokerAuthorizationServerMetadata(
-      baseConfig(),
-      'http://mcp.ilb.internal',
-    );
-    expect(metadata.issuer).toBe('https://mcp.example.com');
-    expect(metadata.authorization_endpoint).toBe('https://mcp.example.com/oauth/authorize');
-    expect(metadata.token_endpoint).toBe('http://mcp.ilb.internal/oauth/token');
-    expect(metadata.registration_endpoint).toBe('http://mcp.ilb.internal/oauth/register');
-  });
-
-  it('serves host-aware AS metadata when Host matches an extra invoke origin', async () => {
-    const broker = createOAuthBroker(
-      baseConfig({ invokeOrigins: [new URL('http://mcp.ilb.internal')] }),
-    );
+  it('serves one canonical issuer whatever the request Host (RFC 8414)', async () => {
+    const broker = createOAuthBroker(baseConfig());
     const res = mockRes();
     await broker.handle(
       mockReq('GET', '/.well-known/oauth-authorization-server', undefined, undefined, {
         host: 'mcp.ilb.internal',
-        'x-forwarded-proto': 'http',
+        'x-forwarded-proto': 'https',
       }),
       res,
       '/.well-known/oauth-authorization-server',
@@ -172,13 +103,13 @@ describe('oauth broker helpers', () => {
     };
     expect(body.issuer).toBe('https://mcp.example.com');
     expect(body.authorization_endpoint).toBe('https://mcp.example.com/oauth/authorize');
-    expect(body.token_endpoint).toBe('http://mcp.ilb.internal/oauth/token');
-    expect(body.registration_endpoint).toBe('http://mcp.ilb.internal/oauth/register');
+    expect(body.token_endpoint).toBe('https://mcp.example.com/oauth/token');
+    expect(body.registration_endpoint).toBe('https://mcp.example.com/oauth/register');
   });
 
   it('verifies S256 PKCE and rejects PLAIN', () => {
-    const verifier = 'test-verifier-value-1234567890';
-    const challenge = createHash('sha256').update(verifier).digest('base64url');
+    const verifier = 'test-verifier-value-1234567890-abcdefghijklmnop';
+    const challenge = s256Challenge(verifier);
     expect(verifyPkce(verifier, challenge, 'S256')).toBe(true);
     expect(verifyPkce('wrong', challenge, 'S256')).toBe(false);
     expect(verifyPkce(verifier, verifier, 'PLAIN')).toBe(false);
@@ -187,99 +118,100 @@ describe('oauth broker helpers', () => {
 
   it('issues and consumes one-time broker codes without refresh tokens', async () => {
     const store = new InMemoryOAuthBrokerStore();
+    const request = {
+      clientId: 'client-a',
+      redirectUri: 'http://127.0.0.1:9999/callback',
+      codeChallenge: 'challenge',
+      codeChallengeMethod: 'S256',
+      resource: RESOURCE,
+      browserBindingDigest: 'digest',
+    };
+    const pending = await store.createPending(request);
+    expect(pending).toBeDefined();
+    const taken = await store.takePending(pending!.brokerState, () => true);
+    expect(taken.status === 'ok' && taken.value.clientId).toBe('client-a');
+    expect((await store.takePending(pending!.brokerState, () => true)).status).toBe('missing');
+
+    const pending2 = await store.createPending(request);
+    const issued = await store.issueCode(pending2!, { accessToken: 'atok' });
+    expect(issued).toBeDefined();
+    expect(issued).not.toHaveProperty('refreshToken');
+    const redeemed = await store.takeCode(issued!.code, () => true);
+    expect(redeemed.status === 'ok' && redeemed.value.accessToken).toBe('atok');
+    expect(redeemed.status === 'ok' && redeemed.value.resource).toBe(RESOURCE);
+    expect((await store.takeCode(issued!.code, () => true)).status).toBe('missing');
+  });
+
+  it('keeps pending state when the browser binding check fails', async () => {
+    const store = new InMemoryOAuthBrokerStore();
     const pending = await store.createPending({
       clientId: 'client-a',
       redirectUri: 'http://127.0.0.1:9999/callback',
       codeChallenge: 'challenge',
       codeChallengeMethod: 'S256',
       resource: RESOURCE,
+      browserBindingDigest: 'digest',
     });
-    expect(pending).toBeDefined();
-    expect((await store.takePending(pending!.brokerState))?.clientId).toBe('client-a');
-    expect(await store.takePending(pending!.brokerState)).toBeUndefined();
-
-    const pending2 = await store.createPending({
-      clientId: 'client-a',
-      redirectUri: 'http://127.0.0.1:9999/callback',
-      codeChallenge: 'challenge',
-      codeChallengeMethod: 'S256',
-      resource: RESOURCE,
-    });
-    expect(pending2).toBeDefined();
-    const issued = await store.issueCode(pending2!, { accessToken: 'atok' });
-    expect(issued).toBeDefined();
-    expect(issued).not.toHaveProperty('refreshToken');
-    const taken = await store.takeCode(issued!.code);
-    expect(taken?.accessToken).toBe('atok');
-    expect(taken?.resource).toBe(RESOURCE);
-    expect(await store.takeCode(issued!.code)).toBeUndefined();
+    expect((await store.takePending(pending!.brokerState, () => false)).status).toBe('rejected');
+    expect((await store.takePending(pending!.brokerState, () => true)).status).toBe('ok');
   });
 
   it('registers clients and binds exact redirect URIs', async () => {
     const store = new InMemoryOAuthBrokerStore();
     const registered = await store.registerClient(['http://127.0.0.1:8787/callback']);
     expect(registered).toBeDefined();
-    expect(
-      await store.isRedirectAllowedForClient(
-        registered!.clientId,
-        'http://127.0.0.1:8787/callback',
-      ),
-    ).toBe(true);
-    expect(
-      await store.isRedirectAllowedForClient(
-        registered!.clientId,
-        'https://attacker.example/callback',
-      ),
-    ).toBe(false);
-    expect(
-      await store.isRedirectAllowedForClient('unknown', 'http://127.0.0.1:8787/callback'),
-    ).toBe(false);
+    expect([...(await store.getClient(registered!.clientId))!.redirectUris]).toEqual([
+      'http://127.0.0.1:8787/callback',
+    ]);
+    expect(await store.getClient('unknown')).toBeUndefined();
   });
 
-  it('restores issued code after failed PKCE so a later redeem can succeed', async () => {
+  it('validates PKCE before consuming so a failed attempt does not burn the code', async () => {
     const store = new InMemoryOAuthBrokerStore();
-    const verifier = 'test-verifier-value-1234567890';
-    const challenge = createHash('sha256').update(verifier).digest('base64url');
+    const verifier = 'test-verifier-value-1234567890-abcdefghijklmnop';
+    const challenge = s256Challenge(verifier);
     const pending = await store.createPending({
       clientId: 'client-a',
       redirectUri: 'http://localhost:8787/callback',
       codeChallenge: challenge,
       codeChallengeMethod: 'S256',
       resource: RESOURCE,
+      browserBindingDigest: 'digest',
     });
-    expect(pending).toBeDefined();
     const issued = await store.issueCode(pending!, { accessToken: 'atok' });
-    expect(issued).toBeDefined();
 
-    // Simulate validateTokenGrant: take → failed PKCE → restore.
-    const taken = await store.takeCode(issued!.code);
-    expect(taken).toBeDefined();
-    expect(verifyPkce('wrong-verifier', taken!.codeChallenge, 'S256')).toBe(false);
-    await store.restoreCode(taken!);
+    const wrong = await store.takeCode(issued!.code, (code) =>
+      verifyPkce('wrong-verifier', code.codeChallenge, code.codeChallengeMethod),
+    );
+    expect(wrong.status).toBe('rejected');
     expect((await store.getCode(issued!.code))?.accessToken).toBe('atok');
 
-    const redeemed = await store.takeCode(issued!.code);
-    expect(redeemed?.accessToken).toBe('atok');
-    expect(verifyPkce(verifier, redeemed!.codeChallenge, 'S256')).toBe(true);
-    expect(await store.takeCode(issued!.code)).toBeUndefined();
+    const right = await store.takeCode(issued!.code, (code) =>
+      verifyPkce(verifier, code.codeChallenge, code.codeChallengeMethod),
+    );
+    expect(right.status).toBe('ok');
+    expect((await store.takeCode(issued!.code, () => true)).status).toBe('missing');
   });
 
   it('forwards Proxy-Authorization on Lightdash token exchange when configured', async () => {
-    const fetchMock = vi.fn().mockResolvedValue({
-      ok: true,
-      json: async () => ({ access_token: 'ld-access', expires_in: 3600 }),
-    });
+    const fetchMock = vi
+      .fn()
+      .mockImplementation(async () =>
+        upstreamResponse({ access_token: 'ld-access', expires_in: 3600 }),
+      );
     vi.stubGlobal('fetch', fetchMock);
 
     await exchangeLightdashAuthorizationCode(
       baseConfig({ proxyAuthorization: new SecretString('Bearer proxy-token') }),
       'upstream-code',
+      'upstream-verifier',
     );
 
     expect(fetchMock).toHaveBeenCalledOnce();
     const init = fetchMock.mock.calls[0]![1] as RequestInit;
     const headers = init.headers as Record<string, string>;
     expect(headers['Proxy-Authorization']).toBe('Bearer proxy-token');
+    expect(new URLSearchParams(String(init.body)).get('code_verifier')).toBe('upstream-verifier');
   });
 });
 
@@ -288,53 +220,87 @@ describe('oauth broker DCR + authorize binding', () => {
     vi.restoreAllMocks();
   });
 
+  it('rejects explicitly unsupported client metadata and fills in omitted fields (RFC 7591)', async () => {
+    const broker = createOAuthBroker(baseConfig());
+    const register = async (extra: Record<string, unknown>) => {
+      const res = mockRes();
+      await broker.handle(
+        mockReq(
+          'POST',
+          '/oauth/register',
+          JSON.stringify({ redirect_uris: ['http://127.0.0.1:8787/callback'], ...extra }),
+          'application/json',
+        ),
+        res,
+        '/oauth/register',
+      );
+      return res;
+    };
+    for (const misfit of [
+      { token_endpoint_auth_method: 'client_secret_basic' },
+      { response_types: ['token'] },
+      { response_types: 'code' },
+      { grant_types: ['authorization_code', 'client_credentials'] },
+    ]) {
+      const res = await register(misfit);
+      expect(res.statusCode).toBe(400);
+      expect(res.body).toMatchObject({ error: 'invalid_client_metadata' });
+    }
+
+    const typical = await register({
+      token_endpoint_auth_method: 'none',
+      response_types: ['code'],
+      grant_types: ['authorization_code', 'refresh_token'],
+    });
+    expect(typical.statusCode).toBe(201);
+    // Refresh is off here, so the server assigns only the code grant (RFC 7591 §3.2.1).
+    expect(typical.body).toMatchObject({
+      token_endpoint_auth_method: 'none',
+      grant_types: ['authorization_code'],
+    });
+    expect((await register({})).statusCode).toBe(201);
+  });
+
   it('registers a unique client_id and allows authorize only for that redirect_uri', async () => {
     const broker = createOAuthBroker(baseConfig());
     const redirectUri = 'http://127.0.0.1:8787/callback';
 
     const registerRes = mockRes();
-    await broker.handle(
-      mockReq('POST', '/oauth/register', `redirect_uris=${encodeURIComponent(redirectUri)}`),
-      registerRes,
-      '/oauth/register',
-    );
+    await broker.handle(registerReq(redirectUri), registerRes, '/oauth/register');
     expect(registerRes.statusCode).toBe(201);
     const registered = registerRes.body as { client_id: string; redirect_uris: string[] };
     expect(registered.client_id).toBeTruthy();
     expect(registered.client_id).not.toBe('mcp-public-client');
     expect(registered.redirect_uris).toEqual([redirectUri]);
 
-    const challenge = createHash('sha256').update('verifier').digest('base64url');
-    const okRes = mockRes();
-    await broker.handle(
-      mockReq('GET', authorizeUrl(registered.client_id, redirectUri, challenge)),
-      okRes,
-      '/oauth/authorize',
+    const challenge = s256Challenge('verifier');
+    const okResFlow = await authorizeAndApprove(
+      broker,
+      authorizeUrl(registered.client_id, redirectUri, challenge),
     );
+    const okRes = okResFlow.res;
     expect(okRes.statusCode).toBe(302);
     const upstream = new URL(String(okRes.headers.Location));
     expect(upstream.pathname).toContain('/api/v1/oauth/authorize');
     expect(upstream.searchParams.get('resource')).toBeNull();
 
-    const badRes = mockRes();
-    await broker.handle(
-      mockReq('GET', authorizeUrl(registered.client_id, 'https://attacker.example/cb', challenge)),
-      badRes,
-      '/oauth/authorize',
+    const badResFlow = await authorizeAndApprove(
+      broker,
+      authorizeUrl(registered.client_id, 'https://attacker.example/cb', challenge),
     );
+    const badRes = badResFlow.res;
     expect(badRes.statusCode).toBe(400);
     expect((badRes.body as { error: string }).error).toBe('invalid_request');
   });
 
   it('rejects authorize without prior DCR', async () => {
     const broker = createOAuthBroker(baseConfig());
-    const challenge = createHash('sha256').update('verifier').digest('base64url');
-    const res = mockRes();
-    await broker.handle(
-      mockReq('GET', authorizeUrl('unknown', 'https://app.example/cb', challenge)),
-      res,
-      '/oauth/authorize',
+    const challenge = s256Challenge('verifier');
+    const resFlow = await authorizeAndApprove(
+      broker,
+      authorizeUrl('unknown', 'https://app.example/cb', challenge),
     );
+    const res = resFlow.res;
     expect(res.statusCode).toBe(400);
     expect((res.body as { error: string }).error).toBe('invalid_client');
   });
@@ -343,153 +309,94 @@ describe('oauth broker DCR + authorize binding', () => {
     const broker = createOAuthBroker(baseConfig());
     const redirectUri = 'http://127.0.0.1:8787/callback';
     const registerRes = mockRes();
-    await broker.handle(
-      mockReq('POST', '/oauth/register', `redirect_uris=${encodeURIComponent(redirectUri)}`),
-      registerRes,
-      '/oauth/register',
-    );
+    await broker.handle(registerReq(redirectUri), registerRes, '/oauth/register');
     const { client_id: clientId } = registerRes.body as { client_id: string };
-    const challenge = createHash('sha256').update('verifier').digest('base64url');
+    const challenge = s256Challenge('verifier');
 
-    const missingRes = mockRes();
-    await broker.handle(
-      mockReq(
-        'GET',
-        `/oauth/authorize?response_type=code&client_id=${encodeURIComponent(clientId)}&redirect_uri=${encodeURIComponent(redirectUri)}&code_challenge=${challenge}&code_challenge_method=S256`,
-      ),
-      missingRes,
-      '/oauth/authorize',
+    const missingResFlow = await authorizeAndApprove(
+      broker,
+      `/oauth/authorize?response_type=code&client_id=${encodeURIComponent(clientId)}&redirect_uri=${encodeURIComponent(redirectUri)}&code_challenge=${challenge}&code_challenge_method=S256`,
     );
-    expect(missingRes.statusCode).toBe(400);
-    expect((missingRes.body as { error: string }).error).toBe('invalid_request');
+    // The redirect URI is proven, so the error goes back to the client (RFC 6749 §4.1.2.1).
+    const missingRes = missingResFlow.res;
+    expect(missingRes.statusCode).toBe(302);
+    const missing = new URL(String(missingRes.headers.Location));
+    expect(missing.origin + missing.pathname).toBe(redirectUri);
+    expect(missing.searchParams.get('error')).toBe('invalid_request');
+    expect(missing.searchParams.get('iss')).toBe('https://mcp.example.com');
 
-    const wrongRes = mockRes();
-    await broker.handle(
-      mockReq(
-        'GET',
-        authorizeUrl(clientId, redirectUri, challenge).replace(
-          encodeURIComponent(RESOURCE),
-          encodeURIComponent('https://attacker.example/mcp'),
-        ),
+    const wrongResFlow = await authorizeAndApprove(
+      broker,
+      authorizeUrl(clientId, redirectUri, challenge).replace(
+        encodeURIComponent(RESOURCE),
+        encodeURIComponent('https://attacker.example/mcp'),
       ),
-      wrongRes,
-      '/oauth/authorize',
     );
-    expect(wrongRes.statusCode).toBe(400);
-    expect((wrongRes.body as { error: string }).error).toBe('invalid_target');
+    const wrongRes = wrongResFlow.res;
+    expect(wrongRes.statusCode).toBe(302);
+    expect(new URL(String(wrongRes.headers.Location)).searchParams.get('error')).toBe(
+      'invalid_target',
+    );
   });
 
-  it('accepts an extra invoke-origin profile resource at authorize', async () => {
-    const invokeResource = 'http://mcp.ilb.internal/semantic-layer/v1/mcp';
-    const broker = createOAuthBroker(
-      baseConfig({ invokeOrigins: [new URL('http://mcp.ilb.internal')] }),
-    );
+  it('rejects a profile resource on another host (no extra invoke origins)', async () => {
+    const otherResource = 'https://mcp.ilb.internal/semantic-layer/v1/mcp';
+    const broker = createOAuthBroker(baseConfig());
     const redirectUri = 'http://127.0.0.1:8787/callback';
     const registerRes = mockRes();
-    await broker.handle(
-      mockReq('POST', '/oauth/register', `redirect_uris=${encodeURIComponent(redirectUri)}`),
-      registerRes,
-      '/oauth/register',
-    );
+    await broker.handle(registerReq(redirectUri), registerRes, '/oauth/register');
     const { client_id: clientId } = registerRes.body as { client_id: string };
-    const challenge = createHash('sha256').update('verifier').digest('base64url');
+    const challenge = s256Challenge('verifier');
 
-    const authorizeRes = mockRes();
-    await broker.handle(
-      mockReq(
-        'GET',
-        authorizeUrl(clientId, redirectUri, challenge).replace(
-          encodeURIComponent(RESOURCE),
-          encodeURIComponent(invokeResource),
-        ),
+    const authorizeResFlow = await authorizeAndApprove(
+      broker,
+      authorizeUrl(clientId, redirectUri, challenge).replace(
+        encodeURIComponent(RESOURCE),
+        encodeURIComponent(otherResource),
       ),
-      authorizeRes,
-      '/oauth/authorize',
     );
-    expect(authorizeRes.statusCode).toBe(302);
-    expect(String(authorizeRes.headers.Location)).toContain('/api/v1/oauth/authorize');
+    const location = new URL(String(authorizeResFlow.res.headers.Location));
+    expect(location.origin + location.pathname).toBe(redirectUri);
+    expect(location.searchParams.get('error')).toBe('invalid_target');
   });
 
   it('accepts a public profile resource when PUBLIC_URL includes a default port', async () => {
     const broker = createOAuthBroker(baseConfig({ publicUrl: 'https://mcp.example.com:443' }));
     const redirectUri = 'http://127.0.0.1:8787/callback';
     const registerRes = mockRes();
-    await broker.handle(
-      mockReq('POST', '/oauth/register', `redirect_uris=${encodeURIComponent(redirectUri)}`),
-      registerRes,
-      '/oauth/register',
-    );
+    await broker.handle(registerReq(redirectUri), registerRes, '/oauth/register');
     const { client_id: clientId } = registerRes.body as { client_id: string };
-    const challenge = createHash('sha256').update('verifier').digest('base64url');
+    const challenge = s256Challenge('verifier');
 
-    const authorizeRes = mockRes();
-    await broker.handle(
-      mockReq('GET', authorizeUrl(clientId, redirectUri, challenge)),
-      authorizeRes,
-      '/oauth/authorize',
+    const authorizeResFlow = await authorizeAndApprove(
+      broker,
+      authorizeUrl(clientId, redirectUri, challenge),
     );
+    const authorizeRes = authorizeResFlow.res;
     expect(authorizeRes.statusCode).toBe(302);
   });
 
-  it('accepts an extra invoke-origin resource that includes a default port', async () => {
-    const invokeResource = 'http://mcp.ilb.internal:80/semantic-layer/v1/mcp';
-    const broker = createOAuthBroker(
-      baseConfig({ invokeOrigins: [new URL('http://mcp.ilb.internal')] }),
-    );
-    const redirectUri = 'http://127.0.0.1:8787/callback';
-    const registerRes = mockRes();
-    await broker.handle(
-      mockReq('POST', '/oauth/register', `redirect_uris=${encodeURIComponent(redirectUri)}`),
-      registerRes,
-      '/oauth/register',
-    );
-    const { client_id: clientId } = registerRes.body as { client_id: string };
-    const challenge = createHash('sha256').update('verifier').digest('base64url');
-
-    const authorizeRes = mockRes();
-    await broker.handle(
-      mockReq(
-        'GET',
-        authorizeUrl(clientId, redirectUri, challenge).replace(
-          encodeURIComponent(RESOURCE),
-          encodeURIComponent(invokeResource),
-        ),
-      ),
-      authorizeRes,
-      '/oauth/authorize',
-    );
-    expect(authorizeRes.statusCode).toBe(302);
-  });
-
-  it('mints a portless audience when authorize and token use a default-port invoke resource', async () => {
-    const portedResource = 'http://mcp.ilb.internal:80/semantic-layer/v1/mcp';
-    const canonicalResource = 'http://mcp.ilb.internal/semantic-layer/v1/mcp';
-    const config = baseConfig({ invokeOrigins: [new URL('http://mcp.ilb.internal')] });
+  it('mints a portless audience when authorize and token use a default-port resource', async () => {
+    const portedResource = 'https://mcp.example.com:443/semantic-layer/v1/mcp';
+    const canonicalResource = 'https://mcp.example.com/semantic-layer/v1/mcp';
+    const config = baseConfig();
     const broker = createOAuthBroker(config);
     const redirectUri = 'http://127.0.0.1:8787/callback';
-    const verifier = 'test-verifier-value-1234567890';
-    const challenge = createHash('sha256').update(verifier).digest('base64url');
+    const verifier = 'test-verifier-value-1234567890-abcdefghijklmnop';
+    const challenge = s256Challenge(verifier);
 
     const registerRes = mockRes();
-    await broker.handle(
-      mockReq('POST', '/oauth/register', `redirect_uris=${encodeURIComponent(redirectUri)}`),
-      registerRes,
-      '/oauth/register',
-    );
+    await broker.handle(registerReq(redirectUri), registerRes, '/oauth/register');
     const { client_id: clientId } = registerRes.body as { client_id: string };
 
-    const authorizeRes = mockRes();
-    await broker.handle(
-      mockReq(
-        'GET',
-        authorizeUrl(clientId, redirectUri, challenge).replace(
-          encodeURIComponent(RESOURCE),
-          encodeURIComponent(portedResource),
-        ),
+    const authorizeResFlow = await authorizeAndApprove(
+      broker,
+      authorizeUrl(clientId, redirectUri, challenge).replace(
+        encodeURIComponent(RESOURCE),
+        encodeURIComponent(portedResource),
       ),
-      authorizeRes,
-      '/oauth/authorize',
     );
+    const authorizeRes = authorizeResFlow.res;
     expect(authorizeRes.statusCode).toBe(302);
     const ldAuthorize = new URL(String(authorizeRes.headers.Location));
     const brokerState = ldAuthorize.searchParams.get('state');
@@ -497,24 +404,18 @@ describe('oauth broker DCR + authorize binding', () => {
 
     vi.stubGlobal(
       'fetch',
-      vi.fn().mockResolvedValue({
-        ok: true,
-        json: async () => ({
+      vi.fn().mockImplementation(async () =>
+        upstreamResponse({
           access_token: 'ld-access',
           refresh_token: 'ld-refresh',
           token_type: 'Bearer',
           expires_in: 3600,
           scope: 'mcp:read',
         }),
-      }),
+      ),
     );
 
-    const callbackRes = mockRes();
-    await broker.handle(
-      mockReq('GET', `/oauth/callback?code=ld-code&state=${encodeURIComponent(brokerState!)}`),
-      callbackRes,
-      '/oauth/callback',
-    );
+    const callbackRes = await completeCallback(broker, authorizeResFlow, 'code=ld-code');
     expect(callbackRes.statusCode).toBe(302);
     const callbackLocation = new URL(String(callbackRes.headers.Location));
     const code = callbackLocation.searchParams.get('code');
@@ -551,23 +452,18 @@ describe('oauth broker DCR + authorize binding', () => {
     const config = baseConfig();
     const broker = createOAuthBroker(config);
     const redirectUri = 'http://127.0.0.1:8787/callback';
-    const verifier = 'test-verifier-value-1234567890';
-    const challenge = createHash('sha256').update(verifier).digest('base64url');
+    const verifier = 'test-verifier-value-1234567890-abcdefghijklmnop';
+    const challenge = s256Challenge(verifier);
 
     const registerRes = mockRes();
-    await broker.handle(
-      mockReq('POST', '/oauth/register', `redirect_uris=${encodeURIComponent(redirectUri)}`),
-      registerRes,
-      '/oauth/register',
-    );
+    await broker.handle(registerReq(redirectUri), registerRes, '/oauth/register');
     const { client_id: clientId } = registerRes.body as { client_id: string };
 
-    const authorizeRes = mockRes();
-    await broker.handle(
-      mockReq('GET', authorizeUrl(clientId, redirectUri, challenge)),
-      authorizeRes,
-      '/oauth/authorize',
+    const authorizeResFlow = await authorizeAndApprove(
+      broker,
+      authorizeUrl(clientId, redirectUri, challenge),
     );
+    const authorizeRes = authorizeResFlow.res;
     const ldAuthorize = new URL(String(authorizeRes.headers.Location));
     const brokerState = ldAuthorize.searchParams.get('state');
     expect(brokerState).toBeTruthy();
@@ -575,27 +471,18 @@ describe('oauth broker DCR + authorize binding', () => {
 
     vi.stubGlobal(
       'fetch',
-      vi.fn().mockResolvedValue({
-        ok: true,
-        json: async () => ({
+      vi.fn().mockImplementation(async () =>
+        upstreamResponse({
           access_token: 'ld-access',
           refresh_token: 'ld-refresh-should-not-leak',
           expires_in: 3600,
           token_type: 'Bearer',
           scope: 'lightdash-upstream-scope-must-not-become-mcp-scope',
         }),
-      }),
+      ),
     );
 
-    const callbackRes = mockRes();
-    await broker.handle(
-      mockReq(
-        'GET',
-        `/oauth/callback?code=upstream-code&state=${encodeURIComponent(brokerState!)}`,
-      ),
-      callbackRes,
-      '/oauth/callback',
-    );
+    const callbackRes = await completeCallback(broker, authorizeResFlow);
     expect(callbackRes.statusCode).toBe(302);
     const clientRedirect = new URL(String(callbackRes.headers.Location));
     const brokerCode = clientRedirect.searchParams.get('code');
@@ -636,17 +523,32 @@ describe('oauth broker DCR + authorize binding', () => {
 
   it('binds the token request to the same resource as the authorization request', async () => {
     const store = new InMemoryOAuthBrokerStore();
-    const verifier = 'test-verifier-value-1234567890';
-    const challenge = createHash('sha256').update(verifier).digest('base64url');
+    const verifier = 'test-verifier-value-1234567890-abcdefghijklmnop';
+    const challenge = s256Challenge(verifier);
     const pending = await store.createPending({
       clientId: 'client-a',
       redirectUri: 'http://127.0.0.1:8787/callback',
       codeChallenge: challenge,
       codeChallengeMethod: 'S256',
       resource: RESOURCE,
+      browserBindingDigest: 'digest',
     });
     const issued = await store.issueCode(pending!, { accessToken: 'ld-access', expiresIn: 3600 });
-    const broker = createOAuthBroker(baseConfig(), store);
+    const broker = createOAuthBroker(
+      baseConfig({
+        oauthClientPolicy: {
+          dynamicRegistration: true,
+          managedClients: [
+            {
+              clientId: 'client-a',
+              clientName: 'Client A',
+              redirectUris: ['http://127.0.0.1:8787/callback'],
+            },
+          ],
+        },
+      }),
+      store,
+    );
 
     const res = mockRes();
     await broker.handle(
@@ -667,7 +569,10 @@ describe('oauth broker DCR + authorize binding', () => {
     );
     expect(res.statusCode).toBe(400);
     expect((res.body as { error: string; error_description: string }).error).toBe('invalid_grant');
-    expect((res.body as { error_description: string }).error_description).toBe('resource mismatch');
+    // Missing and mismatched codes look the same to the caller.
+    expect((res.body as { error_description: string }).error_description).toBe(
+      'Invalid or expired code',
+    );
     expect(await store.getCode(issued!.code)).toBeDefined();
   });
 });
@@ -677,17 +582,13 @@ describe('oauth broker client directory', () => {
 
   async function register(broker: ReturnType<typeof createOAuthBroker>): Promise<string> {
     const registerRes = mockRes();
-    await broker.handle(
-      mockReq('POST', '/oauth/register', `redirect_uris=${encodeURIComponent(redirectUri)}`),
-      registerRes,
-      '/oauth/register',
-    );
+    await broker.handle(registerReq(redirectUri), registerRes, '/oauth/register');
     expect(registerRes.statusCode).toBe(201);
     return (registerRes.body as { client_id: string }).client_id;
   }
 
   function authorize(broker: ReturnType<typeof createOAuthBroker>, clientId: string) {
-    const challenge = createHash('sha256').update('verifier').digest('base64url');
+    const challenge = s256Challenge('verifier');
     const res = mockRes();
     const pending = broker.handle(
       mockReq('GET', authorizeUrl(clientId, redirectUri, challenge)),
@@ -698,7 +599,9 @@ describe('oauth broker client directory', () => {
   }
 
   it('authorizes a client after process memory is gone when the directory has the row', async () => {
-    const directory = createSealedClientDirectory(new InMemoryClientKv(), { key: randomBytes(32) });
+    const directory = createEncryptedClientDirectory(new InMemoryClientKv(), {
+      key: randomBytes(32),
+    });
     const first = createOAuthBroker(
       baseConfig(),
       new InMemoryOAuthBrokerStore({ clientDirectory: directory }),
@@ -710,12 +613,13 @@ describe('oauth broker client directory', () => {
     );
 
     const res = await authorize(restarted, clientId);
-    expect(res.statusCode).toBe(302);
+    expect(res.statusCode).toBe(200);
+    expect(res.headers['Content-Type']).toContain('text/html');
   });
 
   it('rejects a tampered redirect row and deletes it', async () => {
     const kv = new InMemoryClientKv();
-    const directory = createSealedClientDirectory(kv, { key: randomBytes(32) });
+    const directory = createEncryptedClientDirectory(kv, { key: randomBytes(32) });
     const first = createOAuthBroker(
       baseConfig(),
       new InMemoryOAuthBrokerStore({ clientDirectory: directory }),

@@ -1,5 +1,7 @@
 import { createCipheriv, createDecipheriv, randomBytes } from 'node:crypto';
 
+import type { OAuthClientKind } from './refresh-store.js';
+
 export class RefreshCryptoError extends Error {
   readonly cause?: unknown;
 
@@ -21,8 +23,8 @@ export interface RefreshCipherContext {
   handleDigest: string;
   familyId: string;
   clientId: string;
+  clientKind: OAuthClientKind;
   resource: string;
-  scope?: string;
   firstIssuedAtMs: number;
 }
 
@@ -74,8 +76,8 @@ function additionalData(context: RefreshCipherContext): Buffer {
     context.handleDigest,
     context.familyId,
     context.clientId,
+    context.clientKind,
     context.resource,
-    context.scope ?? '',
     String(context.firstIssuedAtMs),
   ];
   return Buffer.from(

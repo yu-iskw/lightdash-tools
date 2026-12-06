@@ -46,7 +46,7 @@ Vocabulary: living product term is **profile**. The MCP protocol uses Host / Cli
 23. [MCP HTTP profile mount allowlist via env](0024-mcp-http-profile-mount-allowlist-via-env.md)
 24. [MCP progressive-disclosure prompt context policies](0025-mcp-progressive-disclosure-prompt-context-policies.md)
 25. [MCP OAuth uses a dual-leg, resource-bound token boundary](0026-mcp-oauth-dual-leg-token-boundary.md)
-26. [Extra invoke origins advertise host-aware OAuth metadata](0027-mcp-oauth-extra-invoke-origins.md)
+26. [Extra invoke origins advertise host-aware OAuth metadata](0027-mcp-oauth-extra-invoke-origins.md) (superseded by 0040)
 27. [MCP content-reader executes saved dashboard SQL tiles](0028-mcp-content-reader-executes-saved-dashboard-sql-tiles.md)
 28. [MCP ai-agent-chat profile conversation boundary](0029-mcp-ai-agent-chat-profile-conversation-boundary.md)
 29. [MCP ai-agent-chat first turn requires prompt on create](0030-mcp-ai-agent-chat-first-turn-requires-prompt-on-create.md)
@@ -57,7 +57,8 @@ Vocabulary: living product term is **profile**. The MCP protocol uses Host / Cli
 34. [MCP ai-agent-ops agent knowledge document CRUD](0035-mcp-ai-agent-ops-agent-knowledge-document-crud.md)
 35. [MCP content-developer rename instruction](0036-mcp-content-developer-rename-instruction.md)
 36. [MCP OAuth optional refresh with pluggable server-side store](0037-mcp-oauth-optional-refresh-with-pluggable-store.md)
-37. [MCP OAuth sealed refresh without a store](0038-mcp-oauth-sealed-refresh-without-a-store.md)
+37. [MCP OAuth sealed refresh without a store](0038-mcp-oauth-sealed-refresh-without-a-store.md) (superseded by 0040)
 38. [MCP playbooks exported as Skills (SEP-2640)](0039-mcp-playbooks-exported-as-skills.md)
+39. [MCP OAuth broker consent policy and fail-closed refresh](0040-mcp-oauth-broker-consent-policy-and-fail-closed-refresh.md)
 
 Number **16** is unused in the binding set (former pluggable Redis/ephemeral store; superseded by 0019).

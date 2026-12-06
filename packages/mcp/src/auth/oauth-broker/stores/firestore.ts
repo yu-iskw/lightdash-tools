@@ -9,14 +9,19 @@ import {
 } from '../refresh-store.js';
 
 import type { OAuthRefreshConfig } from '../../../config/load-mcp-config.js';
-import type { ConsumeResult, RefreshStore, RefreshStoreRecord } from '../refresh-store.js';
+import type {
+  ConsumeResult,
+  OAuthClientKind,
+  RefreshStore,
+  RefreshStoreRecord,
+} from '../refresh-store.js';
 
 export interface RefreshDocument {
   familyId: string;
   firstIssuedAtMs: number;
   clientId: string;
+  clientKind: OAuthClientKind;
   resource: string;
-  scope: string | null;
   encryptedRefreshToken: string;
   consumedAtMs: number | null;
 }
@@ -201,8 +206,8 @@ function tombstone(familyId: string): RefreshDocument {
     familyId: revokedDocId(familyId),
     firstIssuedAtMs: Date.now(),
     clientId: '',
+    clientKind: 'dynamic',
     resource: '',
-    scope: null,
     encryptedRefreshToken: '',
     consumedAtMs: null,
   };
@@ -213,8 +218,8 @@ function toDocument(record: RefreshStoreRecord, consumedAtMs: number | null): Re
     familyId: record.familyId,
     firstIssuedAtMs: record.firstIssuedAtMs,
     clientId: record.clientId,
+    clientKind: record.clientKind,
     resource: record.resource,
-    scope: record.scope ?? null,
     encryptedRefreshToken: record.encryptedRefreshToken,
     consumedAtMs,
   };
@@ -225,8 +230,8 @@ function toRecord(doc: RefreshDocument): RefreshStoreRecord {
     familyId: doc.familyId,
     firstIssuedAtMs: doc.firstIssuedAtMs,
     clientId: doc.clientId,
+    clientKind: doc.clientKind,
     resource: doc.resource,
-    scope: doc.scope ?? undefined,
     encryptedRefreshToken: doc.encryptedRefreshToken,
   };
 }
@@ -250,8 +255,8 @@ function isRefreshDocument(value: unknown): value is RefreshDocument {
     typeof doc.firstIssuedAtMs === 'number' &&
     Number.isSafeInteger(doc.firstIssuedAtMs) &&
     typeof doc.clientId === 'string' &&
+    (doc.clientKind === 'dynamic' || doc.clientKind === 'managed') &&
     typeof doc.resource === 'string' &&
-    (doc.scope === null || typeof doc.scope === 'string') &&
     typeof doc.encryptedRefreshToken === 'string' &&
     isOptionalTimestamp(doc.consumedAtMs)
   );

@@ -39,7 +39,6 @@ function resourceFor(path: string): string {
 function mcpToken(
   options: {
     path?: string;
-    scope?: string;
     lightdashAccessToken?: string;
     expiresAtMs?: number;
   } = {},
@@ -49,7 +48,6 @@ function mcpToken(
     lightdashAccessToken: options.lightdashAccessToken ?? 'ld-upstream-token',
     clientId: 'mcp-client-1',
     resource: resourceFor(path),
-    scope: options.scope,
     expiresAtMs: options.expiresAtMs ?? Date.now() + 60_000,
   }).accessToken;
 }
@@ -196,7 +194,7 @@ describe('authenticateLightdashOAuth', () => {
       email: 'user@example.com',
     });
 
-    const token = mcpToken({ scope: 'mcp:read mcp:write' });
+    const token = mcpToken();
     const result = await authenticateLightdashOAuth(
       createRequest(`Bearer ${token}`),
       baseConfig,
@@ -207,45 +205,8 @@ describe('authenticateLightdashOAuth', () => {
       ok: true,
       accessToken: 'ld-upstream-token',
       user: { userUuid: 'user-uuid-1', email: 'user@example.com' },
-      scopes: ['mcp:read', 'mcp:write'],
     });
     expect(validateLightdashAccessToken).toHaveBeenCalledWith(baseConfig, 'ld-upstream-token');
-  });
-
-  it('accepts an MCP token without scopes when endpoint scope requirements are unset', async () => {
-    vi.mocked(validateLightdashAccessToken).mockResolvedValue({
-      userUuid: 'user-uuid-1',
-      email: 'user@example.com',
-    });
-
-    const result = await authenticateLightdashOAuth(
-      createRequest(`Bearer ${mcpToken()}`),
-      baseConfig,
-      SEMANTIC_LAYER_PROFILE_PATH,
-    );
-
-    expect(result.ok).toBe(true);
-    if (!result.ok) return;
-    expect(result.scopes).toBeUndefined();
-  });
-
-  it('returns 403 insufficient_scope before calling Lightdash when MCP scopes are missing', async () => {
-    const scopedConfig = { ...baseConfig, requiredScopes: ['mcp:read'] };
-    const token = mcpToken({ scope: 'mcp:write' });
-    const result = await authenticateLightdashOAuth(
-      createRequest(`Bearer ${token}`),
-      scopedConfig,
-      SEMANTIC_LAYER_PROFILE_PATH,
-    );
-
-    expect(result.ok).toBe(false);
-    if (result.ok) return;
-
-    expect(result.status).toBe(403);
-    expect(result.body.error).toBe('insufficient_scope');
-    expect(result.wwwAuthenticate).toContain('error="insufficient_scope"');
-    expect(result.wwwAuthenticate).toContain('scope="mcp:read"');
-    expect(validateLightdashAccessToken).not.toHaveBeenCalled();
   });
 
   it('accepts lowercase bearer scheme prefix', async () => {
@@ -263,58 +224,6 @@ describe('authenticateLightdashOAuth', () => {
     expect(result.ok).toBe(true);
     if (!result.ok) return;
     expect(result.accessToken).toBe('ld-upstream-token');
-  });
-
-  it('challenges and verifies against an extra invoke-origin resource when Host matches', async () => {
-    const invokeOrigin = new URL('http://mcp.ilb.internal');
-    const invokeConfig = makeTestMcpHttpConfig({
-      oauthClientId: 'ld-client',
-      oauthClientSecret: new SecretString('test-lightdash-confidential-client-secret'),
-      requiredScopes: [],
-      invokeOrigins: [invokeOrigin],
-    });
-    const invokeHeaders = {
-      host: 'mcp.ilb.internal',
-      'x-forwarded-proto': 'http',
-    };
-    const invokeResource = `http://mcp.ilb.internal${SEMANTIC_LAYER_PROFILE_PATH}`;
-
-    const challenge = await authenticateLightdashOAuth(
-      createRequest(undefined, invokeHeaders),
-      invokeConfig,
-      SEMANTIC_LAYER_PROFILE_PATH,
-    );
-    expect(challenge.ok).toBe(false);
-    if (challenge.ok) return;
-    expect(challenge.wwwAuthenticate).toContain(
-      'http://mcp.ilb.internal/.well-known/oauth-protected-resource/semantic-layer/v1/mcp',
-    );
-
-    vi.mocked(validateLightdashAccessToken).mockResolvedValue({
-      userUuid: 'user-1',
-      email: 'user@example.com',
-    });
-
-    const invokeToken = mintMcpAccessToken(invokeConfig, {
-      lightdashAccessToken: 'ld-upstream-token',
-      clientId: 'mcp-client-1',
-      resource: invokeResource,
-      expiresAtMs: Date.now() + 60_000,
-    }).accessToken;
-
-    const ok = await authenticateLightdashOAuth(
-      createRequest(`Bearer ${invokeToken}`, invokeHeaders),
-      invokeConfig,
-      SEMANTIC_LAYER_PROFILE_PATH,
-    );
-    expect(ok.ok).toBe(true);
-
-    const publicHostRejectsInvokeToken = await authenticateLightdashOAuth(
-      createRequest(`Bearer ${invokeToken}`, { host: 'mcp.example.com' }),
-      invokeConfig,
-      SEMANTIC_LAYER_PROFILE_PATH,
-    );
-    expect(publicHostRejectsInvokeToken.ok).toBe(false);
   });
 });
 

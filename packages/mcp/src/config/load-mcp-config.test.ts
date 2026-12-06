@@ -21,6 +21,8 @@ import {
   ENV_LIGHTDASH_TOOLS_MCP_SHARED_KEY,
   ENV_LIGHTDASH_TOOLS_MCP_VALIDATE_TOKEN,
   ENV_LIGHTDASH_TOOLS_MCP_MAX_SESSION_SECONDS,
+  ENV_LIGHTDASH_TOOLS_OAUTH_ACCESS_MAX_SECONDS,
+  ENV_LIGHTDASH_TOOLS_OAUTH_DYNAMIC_REGISTRATION,
   ENV_LIGHTDASH_TOOLS_OAUTH_CLIENT_ID,
   ENV_LIGHTDASH_TOOLS_OAUTH_CLIENT_SECRET,
   ENV_LIGHTDASH_TOOLS_OAUTH_STORE,
@@ -278,42 +280,10 @@ describe('loadMcpHttpConfig', () => {
     expect(config.publicUrl).toBe('http://127.0.0.1:3100');
   });
 
-  it('parses extra invoke origins in OAuth mode including non-loopback http', () => {
+  it('refuses the removed extra invoke origins setting (ADR-0040)', () => {
     setOAuthCreds();
-    process.env[ENV_LIGHTDASH_TOOLS_MCP_INVOKE_ORIGINS] =
-      'http://mcp.ilb.internal, https://mcp.example.com';
-
-    const config = loadMcpHttpConfig();
-    expect(config.invokeOrigins.map((origin) => origin.origin)).toEqual([
-      'http://mcp.ilb.internal',
-    ]);
-  });
-
-  it('rejects invalid invoke origins in OAuth mode', () => {
-    setOAuthCreds();
-    process.env[ENV_LIGHTDASH_TOOLS_MCP_INVOKE_ORIGINS] = 'not-a-url';
-
-    expect(() => loadMcpHttpConfig()).toThrow(ENV_LIGHTDASH_TOOLS_MCP_INVOKE_ORIGINS);
-  });
-
-  it('ignores invoke origins outside OAuth mode', () => {
-    process.env.LIGHTDASH_URL = 'https://app.lightdash.cloud';
-    process.env.NODE_ENV = 'development';
-    process.env[ENV_LIGHTDASH_TOOLS_MCP_INVOKE_ORIGINS] = 'not-a-url';
-
-    const config = loadMcpHttpConfig();
-    expect(config.authMode).toBe('none');
-    expect(config.invokeOrigins).toEqual([]);
-  });
-
-  it('warns for non-loopback http invoke origins', () => {
-    setOAuthCreds();
-    process.env[ENV_LIGHTDASH_TOOLS_MCP_INVOKE_ORIGINS] = 'http://mcp.ilb.internal';
-    const config = loadMcpHttpConfig();
-    emitMcpHttpSecurityWarnings(config);
-    expect(vi.mocked(console.warn).mock.calls.flat().join('\n')).toMatch(
-      /non-loopback http origins/,
-    );
+    process.env[ENV_LIGHTDASH_TOOLS_MCP_INVOKE_ORIGINS] = 'https://mcp.ilb.internal';
+    expect(() => loadMcpHttpConfig()).toThrow(/LIGHTDASH_TOOLS_MCP_INVOKE_ORIGINS is removed/);
   });
 
   it('rejects VALIDATE_TOKEN=false in production', () => {
@@ -438,21 +408,57 @@ describe('loadMcpHttpConfig', () => {
     expect(config.allowedOrigins).toEqual([]);
   });
 
-  it('loads sealed refresh without a store key or connection', () => {
+  it('refuses the removed sealed refresh mode', () => {
     setOAuthCreds();
     process.env[ENV_LIGHTDASH_TOOLS_OAUTH_STORE] = 'sealed';
-    expect(() => loadMcpHttpConfig()).toThrow(ENV_LIGHTDASH_TOOLS_MCP_MAX_SESSION_SECONDS);
-
     process.env[ENV_LIGHTDASH_TOOLS_MCP_MAX_SESSION_SECONDS] = '604800';
-    const config = loadMcpHttpConfig();
-    expect(config.oauthRefresh).toEqual({ kind: 'sealed', maxSessionSeconds: 604800 });
+    expect(() => loadMcpHttpConfig()).toThrow('must be postgres, redis, or firestore');
+  });
+
+  it('bounds the access cap and rejects refresh-only settings without a store', () => {
+    setOAuthCreds();
+    process.env[ENV_LIGHTDASH_TOOLS_OAUTH_ACCESS_MAX_SECONDS] = '900';
+    expect(() => loadMcpHttpConfig()).toThrow(
+      `${ENV_LIGHTDASH_TOOLS_OAUTH_ACCESS_MAX_SECONDS} requires`,
+    );
+
+    process.env[ENV_LIGHTDASH_TOOLS_OAUTH_STORE] = 'redis';
+    process.env[ENV_LIGHTDASH_TOOLS_OAUTH_STORE_KEY] = Buffer.alloc(32, 4).toString('base64');
+    process.env[ENV_LIGHTDASH_TOOLS_MCP_MAX_SESSION_SECONDS] = '7776000';
+    process.env[ENV_LIGHTDASH_TOOLS_OAUTH_STORE_REDIS_URL] = 'redis://localhost:6379';
+    expect(loadMcpHttpConfig().oauthRefresh?.accessMaxSeconds).toBe(900);
+
+    for (const bad of ['59', '3601', '1.5']) {
+      process.env[ENV_LIGHTDASH_TOOLS_OAUTH_ACCESS_MAX_SECONDS] = bad;
+      expect(() => loadMcpHttpConfig()).toThrow(ENV_LIGHTDASH_TOOLS_OAUTH_ACCESS_MAX_SECONDS);
+    }
+    process.env[ENV_LIGHTDASH_TOOLS_OAUTH_ACCESS_MAX_SECONDS] = '60';
+    expect(loadMcpHttpConfig().oauthRefresh?.accessMaxSeconds).toBe(60);
+
+    process.env[ENV_LIGHTDASH_TOOLS_MCP_MAX_SESSION_SECONDS] = '7776001';
+    expect(() => loadMcpHttpConfig()).toThrow('from 1 to 7776000');
+  });
+
+  it('defaults to open registration with no managed clients', () => {
+    setOAuthCreds();
+    expect(loadMcpHttpConfig().oauthClientPolicy).toEqual({
+      dynamicRegistration: true,
+      managedClients: [],
+    });
+  });
+
+  it('rejects client policy settings outside OAuth mode', () => {
+    process.env.LIGHTDASH_URL = 'https://app.lightdash.cloud';
+    process.env[ENV_LIGHTDASH_TOOLS_MCP_SHARED_KEY] = 'shared';
+    process.env[ENV_LIGHTDASH_TOOLS_OAUTH_DYNAMIC_REGISTRATION] = 'true';
+    expect(() => loadMcpHttpConfig()).toThrow('requires hosted OAuth credentials');
   });
 
   it('rejects an unknown refresh store kind', () => {
     setOAuthCreds();
     process.env[ENV_LIGHTDASH_TOOLS_OAUTH_STORE] = 'memory';
     process.env[ENV_LIGHTDASH_TOOLS_MCP_MAX_SESSION_SECONDS] = '60';
-    expect(() => loadMcpHttpConfig()).toThrow('sealed, postgres, redis, or firestore');
+    expect(() => loadMcpHttpConfig()).toThrow('must be postgres, redis, or firestore');
   });
 
   it('leaves refresh disabled when the store env is unset', () => {

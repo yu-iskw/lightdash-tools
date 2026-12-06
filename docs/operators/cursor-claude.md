@@ -37,7 +37,7 @@ MCP    → Lightdash API with same Bearer token
 
 Replace the host with your `LIGHTDASH_TOOLS_MCP_PUBLIC_URL`. Path is profile-owned: `/semantic-layer/v1/mcp`.
 
-Private-network clients on an extra invoke origin are a different contract — see [mcp-oauth.md](mcp-oauth.md#extra-invoke-origins-private-load-balancer--internal-dns). Cursor / Claude Code should keep using public HTTPS.
+Private-network clients use the same URL; see [mcp-oauth.md](mcp-oauth.md#private-networks).
 
 **Do not** put `LIGHTDASH_TOOLS_OAUTH_CLIENT_ID` / `_SECRET` (or any Lightdash client secret) in Cursor or Claude Code config.
 
@@ -77,7 +77,8 @@ Clients/gateways may send `X-Lightdash-Project: <projectUuid>` so the MCP proces
 
 ## Troubleshooting
 
-- `invalid_client` / `Unknown client_id` after an MCP process restart → Claude Code keeps the saved `client_id`. `LIGHTDASH_TOOLS_OAUTH_STORE=sealed` keeps that id inside the client id itself. A Postgres, Redis, or Firestore store reads the registration back. When the store is unset, the registration lives only in that process. Run `claude mcp logout <name>`, then log in again so Claude calls `/oauth/register`.
+- Sign-in opens an **Allow access to Lightdash?** page on the MCP host before Lightdash → this is the broker consent page (ADR-0040). Approve, then sign in to Lightdash in the same browser. "Approve the request in the same browser" or "Finish signing in in the same browser" means cookies were blocked or the flow switched browsers; start the sign-in again. The page is always shown; for operator-managed clients it shows the administrator-registered name ([mcp-oauth.md](mcp-oauth.md#consent-and-client-policy)).
+- `invalid_client` / `Unknown client_id` after an MCP process restart → Claude Code keeps the saved `client_id`. A Postgres, Redis, or Firestore store reads the registration back. When the store is unset, the registration lives only in that process. Run `claude mcp logout <name>`, then log in again so Claude calls `/oauth/register`.
 - `401` without `resource_metadata` → server not in OAuth mode (missing client credentials / public URL).
 - OAuth redirect errors → confirm Lightdash app redirect is exactly `{PUBLIC_URL}/oauth/callback`.
 - Discovery fails → open `/.well-known/oauth-protected-resource` and `/.well-known/oauth-authorization-server` on the MCP host.

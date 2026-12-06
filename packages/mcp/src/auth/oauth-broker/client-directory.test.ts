@@ -5,7 +5,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
 import {
   CLIENT_DIRECTORY_TTL_MS,
-  createSealedClientDirectory,
+  createEncryptedClientDirectory,
   InMemoryClientKv,
 } from './client-directory.js';
 import { InMemoryOAuthBrokerStore } from './pending-store.js';
@@ -32,7 +32,7 @@ function sample(): StoredClient {
 }
 
 async function roundTrip(kv: ClientKv): Promise<void> {
-  const directory = createSealedClientDirectory(kv, { key: KEY, now: () => sample().createdAt });
+  const directory = createEncryptedClientDirectory(kv, { key: KEY, now: () => sample().createdAt });
   const client = sample();
   await directory.put(client);
   const loaded = await directory.get(client.clientId);
@@ -45,7 +45,7 @@ describe('sealed client directory', () => {
   it('drops a client older than 24 hours and deletes the row', async () => {
     let now = 1_000;
     const kv = new InMemoryClientKv();
-    const directory = createSealedClientDirectory(kv, { key: KEY, now: () => now });
+    const directory = createEncryptedClientDirectory(kv, { key: KEY, now: () => now });
     await directory.put({
       clientId: 'old',
       redirectUris: ['https://app.example/cb'],
@@ -78,6 +78,7 @@ describe('sealed client directory', () => {
       codeChallenge: 'challenge',
       codeChallengeMethod: 'S256',
       resource: 'https://mcp.example/mcp',
+      browserBindingDigest: 'digest',
     });
     await store.issueCode(pending!, { accessToken: 'access' });
     expect(puts).toEqual([client!.clientId]);

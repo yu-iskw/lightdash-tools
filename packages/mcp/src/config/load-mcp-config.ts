@@ -9,7 +9,6 @@ import {
   MCP_AUTH_MODE_NONE,
   MCP_AUTH_MODE_SHARED_KEY,
 } from '../auth/auth-mode.js';
-import { parseInvokeOrigins } from '../auth/oauth-broker/invoke-origins.js';
 import { getDefaultProfile, listProfilePaths } from '../profiles/index.js';
 
 import {
@@ -21,7 +20,6 @@ import {
   ENV_LIGHTDASH_TOOLS_MCP_ALLOWED_ORIGINS,
   ENV_LIGHTDASH_TOOLS_MCP_HTTP_HOST,
   ENV_LIGHTDASH_TOOLS_MCP_HTTP_PORT,
-  ENV_LIGHTDASH_TOOLS_MCP_INVOKE_ORIGINS,
   ENV_PLATFORM_PORT,
   ENV_LIGHTDASH_TOOLS_MCP_MAX_BODY_BYTES,
   ENV_LIGHTDASH_TOOLS_MCP_PATH,
@@ -33,6 +31,7 @@ import {
   ENV_LIGHTDASH_TOOLS_MCP_TOKEN_VALIDATION_CACHE_TTL_MS,
   ENV_LIGHTDASH_TOOLS_MCP_VALIDATE_TOKEN,
   ENV_LIGHTDASH_TOOLS_MCP_MAX_SESSION_SECONDS,
+  ENV_LIGHTDASH_TOOLS_OAUTH_ACCESS_MAX_SECONDS,
   ENV_LIGHTDASH_TOOLS_OAUTH_CLIENT_ID,
   ENV_LIGHTDASH_TOOLS_OAUTH_CLIENT_SECRET,
   ENV_LIGHTDASH_TOOLS_OAUTH_STORE,
@@ -51,11 +50,12 @@ import {
   OAUTH_CALLBACK_PATH,
 } from './env.js';
 import { normalizeLightdashUrl, normalizePublicUrl, isLocalHttpOrigin } from './normalize-url.js';
+import { resolveOAuthClientPolicy, type OAuthClientPolicy } from './oauth-client-policy.js';
 import { decodeStoreKey } from './oauth-store-key.js';
 import { assertObsoleteEnvRejected } from './obsolete-env.js';
 import { resolvePromptContextPolicy, type PromptContextPolicy } from './prompt-context-policy.js';
 import { requirePublicUrl } from './public-url.js';
-import { readEnv } from './read-env.js';
+import { parseBooleanEnv, readEnv } from './read-env.js';
 
 import type { McpAuthMode } from '../auth/auth-mode.js';
 
@@ -130,13 +130,6 @@ function parseCsv(value: string | undefined): string[] {
     .filter(Boolean);
 }
 
-function parseBooleanEnv(name: string, value: string | undefined, defaultValue: boolean): boolean {
-  if (value === undefined) return defaultValue;
-  if (value === '1' || value === 'true' || value === 'yes') return true;
-  if (value === '0' || value === 'false' || value === 'no') return false;
-  throw new Error(`Invalid ${name}: ${value}. Expected 1, true, yes, 0, false, or no.`);
-}
-
 function inferAuthMode(params: {
   env: NodeJS.ProcessEnv;
   oauthClientId: string | undefined;
@@ -195,15 +188,15 @@ export interface OAuthRefreshPolicy {
   /** Base64 store key. Decode with `decodeStoreKey` at use. */
   key: SecretString;
   maxSessionSeconds: number;
+  /** Independent cap on each broker access token (RFC §3.1; default 900). */
+  accessMaxSeconds: number;
 }
 
 /**
- * Opt-in refresh (ADR-0037 store, ADR-0038 sealed).
- * Absent when `LIGHTDASH_TOOLS_OAUTH_STORE` is unset.
- * `sealed` keeps the upstream refresh token inside the MCP refresh token.
+ * Opt-in refresh with a server-side store (ADR-0037). Absent when
+ * `LIGHTDASH_TOOLS_OAUTH_STORE` is unset.
  */
 export type OAuthRefreshConfig =
-  | { kind: 'sealed'; maxSessionSeconds: number }
   | (OAuthRefreshPolicy & {
       kind: 'firestore';
       firestoreProjectId: string;
@@ -218,8 +211,6 @@ export interface McpHttpConfig {
   host: string;
   port: number;
   publicUrl?: string;
-  /** Extra invoke origins. Parsed only in OAuth mode. */
-  invokeOrigins: URL[];
   mcpPath: string;
   /** HTTP mount allowlist. Unrestricted when LIGHTDASH_TOOLS_MCP_PROFILES is unset. */
   enabledProfiles: EnabledProfilesPolicy;
@@ -231,8 +222,10 @@ export interface McpHttpConfig {
   oauthClientId?: string;
   /** Server-held Lightdash OAuth application client secret (broker mode). */
   oauthClientSecret?: SecretString;
-  /** Set when optional refresh is enabled (a store, or sealed tokens). */
+  /** Set when optional refresh is enabled (a store). */
   oauthRefresh?: OAuthRefreshConfig;
+  /** Client registration and consent policy. Set in OAuth mode; defaults to DCR + consent. */
+  oauthClientPolicy?: OAuthClientPolicy;
   allowedOrigins: string[];
   maxBodyBytes: number;
   requiredScopes: string[];
@@ -312,25 +305,6 @@ function emitLightdashOAuthSecurityWarnings(config: McpHttpConfig): void {
   }
 
   emitNgrokFreeInterstitialWarning(config.publicUrl);
-  emitInvokeOriginWarnings(config);
-}
-
-function emitInvokeOriginWarnings(config: McpHttpConfig): void {
-  const cleartext = config.invokeOrigins.filter(
-    (origin) => origin.protocol === 'http:' && !isLocalHttpOrigin(origin.origin),
-  );
-  if (cleartext.length === 0) {
-    return;
-  }
-
-  const listed = cleartext.map((origin) => origin.origin).join(', ');
-  console.warn(
-    `Warning: ${ENV_LIGHTDASH_TOOLS_MCP_INVOKE_ORIGINS} includes non-loopback http origins (${listed}). ` +
-      'On those Hosts, token/DCR and PRM advertise the invoke origin while issuer/authorize stay on ' +
-      `${ENV_LIGHTDASH_TOOLS_MCP_PUBLIC_URL}. This is an intentional RFC 8414 issuer split; ` +
-      '@modelcontextprotocol/client v2 will reject HTTP invoke origins. Point that SDK at public HTTPS. ' +
-      'Do not serve extra origins as the public VIP Host.',
-  );
 }
 
 /** Free ngrok serves ERR_NGROK_6024 for browser-UA GETs; Cursor's post-callback rediscovery uses Mozilla UA. */
@@ -440,18 +414,21 @@ function resolveOAuthRefresh(
   authMode: McpAuthMode,
 ): OAuthRefreshConfig | undefined {
   const kindRaw = readEnv(ENV_LIGHTDASH_TOOLS_OAUTH_STORE, env);
-  if (kindRaw === undefined) return undefined;
+  if (kindRaw === undefined) {
+    if (readEnv(ENV_LIGHTDASH_TOOLS_OAUTH_ACCESS_MAX_SECONDS, env) !== undefined) {
+      throw new Error(
+        `${ENV_LIGHTDASH_TOOLS_OAUTH_ACCESS_MAX_SECONDS} requires ${ENV_LIGHTDASH_TOOLS_OAUTH_STORE} to be set`,
+      );
+    }
+    return undefined;
+  }
 
   if (authMode !== MCP_AUTH_MODE_LIGHTDASH_OAUTH) {
     throw new Error(`${ENV_LIGHTDASH_TOOLS_OAUTH_STORE} requires hosted OAuth credentials`);
   }
-  if (kindRaw === 'sealed') {
-    return { kind: 'sealed', maxSessionSeconds: readMaxSessionSeconds(env) };
-  }
   if (!isOAuthRefreshStoreKind(kindRaw)) {
-    throw new Error(
-      `${ENV_LIGHTDASH_TOOLS_OAUTH_STORE} must be sealed, postgres, redis, or firestore`,
-    );
+    // `sealed` (ADR-0038) was removed: a sealed refresh token cannot be revoked (ADR-0040).
+    throw new Error(`${ENV_LIGHTDASH_TOOLS_OAUTH_STORE} must be postgres, redis, or firestore`);
   }
 
   const keyRaw = requireRefreshEnv(ENV_LIGHTDASH_TOOLS_OAUTH_STORE_KEY, env);
@@ -462,8 +439,22 @@ function resolveOAuthRefresh(
   }
 
   const maxSessionSeconds = readMaxSessionSeconds(env);
-  return refreshConfigForKind(kindRaw, { key: new SecretString(keyRaw), maxSessionSeconds }, env);
+  return refreshConfigForKind(
+    kindRaw,
+    {
+      key: new SecretString(keyRaw),
+      maxSessionSeconds,
+      accessMaxSeconds: readAccessMaxSeconds(env),
+    },
+    env,
+  );
 }
+
+/** Persistent refresh session ceiling: 90 days (RFC §3.1 standard enterprise bound). */
+const MAX_STORE_SESSION_SECONDS = 90 * 24 * 60 * 60;
+const MIN_ACCESS_MAX_SECONDS = 60;
+const MAX_ACCESS_MAX_SECONDS = 3600;
+const DEFAULT_ACCESS_MAX_SECONDS = 900;
 
 function readMaxSessionSeconds(env: NodeJS.ProcessEnv): number {
   const maxRaw = requireRefreshEnv(ENV_LIGHTDASH_TOOLS_MCP_MAX_SESSION_SECONDS, env);
@@ -471,14 +462,25 @@ function readMaxSessionSeconds(env: NodeJS.ProcessEnv): number {
     ENV_LIGHTDASH_TOOLS_MCP_MAX_SESSION_SECONDS,
     maxRaw,
   );
-  if (
-    !Number.isSafeInteger(maxSessionSeconds) ||
-    maxSessionSeconds < 1 ||
-    maxSessionSeconds > 3_153_600_000
-  ) {
-    throw new Error(`${ENV_LIGHTDASH_TOOLS_MCP_MAX_SESSION_SECONDS} must be a positive integer`);
+  if (maxSessionSeconds < 1 || maxSessionSeconds > MAX_STORE_SESSION_SECONDS) {
+    throw new Error(
+      `${ENV_LIGHTDASH_TOOLS_MCP_MAX_SESSION_SECONDS} must be an integer from 1 to ${MAX_STORE_SESSION_SECONDS}`,
+    );
   }
   return maxSessionSeconds;
+}
+
+function readAccessMaxSeconds(env: NodeJS.ProcessEnv): number {
+  const raw = readEnv(ENV_LIGHTDASH_TOOLS_OAUTH_ACCESS_MAX_SECONDS, env);
+  if (raw === undefined) return DEFAULT_ACCESS_MAX_SECONDS;
+  const value = parsePositiveIntegerEnv(ENV_LIGHTDASH_TOOLS_OAUTH_ACCESS_MAX_SECONDS, raw);
+  if (value < MIN_ACCESS_MAX_SECONDS || value > MAX_ACCESS_MAX_SECONDS) {
+    throw new Error(
+      `${ENV_LIGHTDASH_TOOLS_OAUTH_ACCESS_MAX_SECONDS} must be an integer from ` +
+        `${MIN_ACCESS_MAX_SECONDS} to ${MAX_ACCESS_MAX_SECONDS}`,
+    );
+  }
+  return value;
 }
 
 function refreshConfigForKind(
@@ -567,10 +569,6 @@ export function loadMcpHttpConfig(
   const mcpPath = resolveRootMcpPath(enabledProfiles);
   const publicUrl = publicUrlRaw ? normalizePublicUrl(publicUrlRaw, listProfilePaths()) : undefined;
   assertPublicUrlSecurity(authMode, publicUrl);
-  const invokeOrigins =
-    authMode === MCP_AUTH_MODE_LIGHTDASH_OAUTH
-      ? parseInvokeOrigins(readEnv(ENV_LIGHTDASH_TOOLS_MCP_INVOKE_ORIGINS, env), publicUrl)
-      : [];
 
   const validateToken = parseBooleanEnv(
     ENV_LIGHTDASH_TOOLS_MCP_VALIDATE_TOKEN,
@@ -599,7 +597,6 @@ export function loadMcpHttpConfig(
       ENV_PLATFORM_PORT,
     ),
     publicUrl,
-    invokeOrigins,
     mcpPath,
     enabledProfiles,
     promptContextPolicy,
@@ -607,6 +604,7 @@ export function loadMcpHttpConfig(
     sharedKey: sharedKeyRaw ? new SecretString(sharedKeyRaw) : undefined,
     ...resolveOAuthCredentials(authMode, oauthClientId, oauthClientSecretRaw),
     oauthRefresh: resolveOAuthRefresh(env, authMode),
+    oauthClientPolicy: resolveOAuthClientPolicy(env, authMode === MCP_AUTH_MODE_LIGHTDASH_OAUTH),
     allowedOrigins,
     maxBodyBytes: readNumberEnv(
       env,

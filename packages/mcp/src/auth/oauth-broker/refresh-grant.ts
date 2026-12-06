@@ -2,20 +2,20 @@ import { createHash, randomBytes, randomUUID } from 'node:crypto';
 
 import { decodeStoreKey } from '../../config/oauth-store-key.js';
 
-import {
-  isRetryableLightdashTokenError,
-  LightdashTokenRequestError,
-  refreshLightdashAccessToken,
-} from './lightdash-token.js';
+import { lightdashTokenOutcome, refreshLightdashAccessToken } from './lightdash-token.js';
 import { McpAccessTokenExpiredError, mintMcpAccessToken } from './mcp-access-token.js';
 import { decryptRefreshToken, encryptRefreshToken, RefreshCryptoError } from './refresh-crypto.js';
 import { ignoreRefreshStoreError, RefreshStoreError, sessionEndMs } from './refresh-store.js';
-import { openSealedRefreshToken, sealRefreshToken } from './sealed-refresh.js';
 
 import type { McpHttpConfig, OAuthRefreshPolicy } from '../../config/load-mcp-config.js';
 import type { IssuedAuthorizationCode } from './pending-store.js';
 import type { RefreshCipherContext } from './refresh-crypto.js';
-import type { ConsumeResult, RefreshStore, RefreshStoreRecord } from './refresh-store.js';
+import type {
+  ConsumeResult,
+  OAuthClientKind,
+  RefreshStore,
+  RefreshStoreRecord,
+} from './refresh-store.js';
 
 const REFRESH_PREFIX = 'ldmcpr1';
 const INVALID_REFRESH_TOKEN = 'Invalid refresh token';
@@ -62,12 +62,13 @@ export function digestOfRefreshToken(token: string): string | undefined {
 
 /**
  * Stores the upstream refresh token from a code exchange and returns the MCP handle.
- * `ok: false` means the store was unavailable and the authorization code should be restored.
+ * `ok: false` means the store was unavailable; the code stays consumed.
  */
 export async function attachRefreshToken(input: {
   config: McpHttpConfig;
-  refreshStore?: RefreshStore;
+  refreshStore: RefreshStore;
   issued: IssuedAuthorizationCode;
+  clientKind: OAuthClientKind;
   nowMs: number;
 }): Promise<AttachRefreshResult> {
   const refresh = input.config.oauthRefresh;
@@ -79,28 +80,13 @@ export async function attachRefreshToken(input: {
     );
     return { ok: true };
   }
-  if (refresh.kind === 'sealed') {
-    return {
-      ok: true,
-      refreshToken: sealRefreshToken(input.config, {
-        upstreamRefresh: upstream,
-        clientId: input.issued.clientId,
-        resource: input.issued.resource,
-        scope: input.issued.scope,
-        firstIssuedAtMs: input.nowMs,
-      }),
-    };
-  }
-  if (!input.refreshStore) return { ok: true };
-
   const minted = mintRefreshHandle();
   try {
-    const familyId = randomUUID();
     await input.refreshStore.put(
       minted.digest,
-      newRecord(input.issued, refresh, upstream, {
+      newRecord({ ...input.issued, clientKind: input.clientKind }, refresh, upstream, {
         handleDigest: minted.digest,
-        familyId,
+        familyId: randomUUID(),
         firstIssuedAtMs: input.nowMs,
       }),
     );
@@ -111,114 +97,38 @@ export async function attachRefreshToken(input: {
   return { ok: true, refreshToken: minted.token };
 }
 
-async function handleSealedRefreshTokenGrant(input: {
-  config: McpHttpConfig;
-  refresh: { maxSessionSeconds: number };
-  refreshToken: string;
-  resource?: string;
-  clientId?: string;
-  isResourceAllowed?: (resource: string) => boolean;
-  nowMs: number;
-}): Promise<TokenEndpointResult> {
-  const opened = openSealedRefreshToken(input.config, input.refreshToken);
-  if (!opened) return invalidGrant(INVALID_REFRESH_TOKEN);
-
-  const mismatch = mismatchReason(opened, {
-    resource: input.resource,
-    clientId: input.clientId,
-    isResourceAllowed: input.isResourceAllowed,
-  });
-  if (mismatch !== undefined) return invalidGrant(mismatch);
-  if (input.nowMs > sessionEndMs(opened.firstIssuedAtMs, input.refresh.maxSessionSeconds)) {
-    return invalidGrant('Session expired. Log in again.');
-  }
-
-  let rotated: RotatedUpstream;
-  try {
-    rotated = await refreshLightdashAccessToken(input.config, opened.upstreamRefresh);
-  } catch (error) {
-    if (isRetryableLightdashTokenError(error)) {
-      return unavailable('Upstream token refresh is unavailable');
-    }
-    if (error instanceof LightdashTokenRequestError) {
-      return invalidGrant('Upstream refresh was rejected');
-    }
-    throw error;
-  }
-  if (!rotated.refresh_token) {
-    return invalidGrant('Upstream refresh did not rotate the refresh token');
-  }
-
-  const minted = mintRotatedAccessToken(
-    { config: input.config, record: opened, refresh: input.refresh, nowMs: input.nowMs },
-    rotated,
-  );
-  if (!minted) {
-    return invalidGrant('Upstream Lightdash credential expired before broker token issuance');
-  }
-
-  return {
-    status: 200,
-    body: {
-      access_token: minted.accessToken,
-      token_type: 'Bearer',
-      expires_in: minted.expiresIn,
-      refresh_token: sealRefreshToken(input.config, {
-        ...opened,
-        upstreamRefresh: rotated.refresh_token,
-      }),
-      scope: opened.scope,
-    },
-  };
+/** What a refresh request must match. `resource` is already canonical and allowed. */
+interface RefreshGrantMatcher {
+  resource: string;
+  clientId: string;
+  /** Current client policy: a removed managed client, or DCR turned off, stops renewal. */
+  clientAdmitted: (kind: OAuthClientKind, clientId: string) => boolean;
 }
 
-/** Refresh-grant handler. `resource` is already canonical and allowed. */
-interface RefreshGrantMatcher {
-  resource?: string;
-  clientId?: string;
-  isResourceAllowed?: (resource: string) => boolean;
+function upstreamFailureDescription(outcome: 'rejected' | 'unknown'): string {
+  return outcome === 'rejected'
+    ? 'Upstream refresh was rejected'
+    : 'Upstream refresh outcome is unknown. Log in again.';
 }
 
 export async function handleRefreshTokenGrant(input: {
   config: McpHttpConfig;
-  refreshStore?: RefreshStore;
+  refreshStore: RefreshStore;
   refreshToken: string;
-  resource?: string;
-  clientId?: string;
-  isResourceAllowed?: (resource: string) => boolean;
+  resource: string;
+  clientId: string;
+  clientAdmitted: RefreshGrantMatcher['clientAdmitted'];
   nowMs?: number;
 }): Promise<TokenEndpointResult> {
   const refresh = input.config.oauthRefresh;
   if (!refresh) return unsupportedGrantType();
 
   const nowMs = input.nowMs ?? Date.now();
-  if (refresh.kind === 'sealed') {
-    return handleSealedRefreshTokenGrant({
-      config: input.config,
-      refresh,
-      refreshToken: input.refreshToken,
-      resource: input.resource,
-      clientId: input.clientId,
-      isResourceAllowed: input.isResourceAllowed,
-      nowMs,
-    });
-  }
-  if (!input.refreshStore) return unavailable(REFRESH_STORE_UNAVAILABLE);
 
   const digest = digestOfRefreshToken(input.refreshToken);
   if (!digest) return invalidGrant(INVALID_REFRESH_TOKEN);
 
-  const taken = await takeUsableRecord(
-    input.refreshStore,
-    digest,
-    refresh,
-    {
-      resource: input.resource,
-      clientId: input.clientId,
-      isResourceAllowed: input.isResourceAllowed,
-    },
-    nowMs,
-  );
+  const taken = await takeUsableRecord(input.refreshStore, digest, refresh, input, nowMs);
   if (!taken.ok) return taken.error;
   return rotateRefreshGrant({
     config: input.config,
@@ -231,23 +141,17 @@ export async function handleRefreshTokenGrant(input: {
   });
 }
 
+/**
+ * Exact client and resource binding. Distinct errors aid debugging and reveal nothing the
+ * caller does not already hold (the token).
+ */
 function mismatchReason(
-  record: { clientId: string; resource: string },
+  record: RefreshStoreRecord,
   match: RefreshGrantMatcher,
 ): string | undefined {
-  if (match.clientId !== undefined && record.clientId !== match.clientId) {
-    return 'client_id mismatch';
-  }
-  if (match.resource !== undefined && record.resource !== match.resource) {
-    return 'resource mismatch';
-  }
-  if (
-    match.resource === undefined &&
-    match.isResourceAllowed !== undefined &&
-    !match.isResourceAllowed(record.resource)
-  ) {
-    return 'resource mismatch';
-  }
+  if (record.clientId !== match.clientId) return 'client_id mismatch';
+  if (record.resource !== match.resource) return 'resource mismatch';
+  if (!match.clientAdmitted(record.clientKind, record.clientId)) return 'client no longer allowed';
   return undefined;
 }
 
@@ -277,7 +181,7 @@ async function takeUsableRecord(
       'Refresh token has already been used',
     );
   }
-  if (nowMs > sessionEndMs(record.firstIssuedAtMs, refresh.maxSessionSeconds)) {
+  if (nowMs >= sessionEndMs(record.firstIssuedAtMs, refresh.maxSessionSeconds)) {
     return revokeAndReject(
       store,
       record.familyId,
@@ -285,10 +189,16 @@ async function takeUsableRecord(
       'Session expired. Log in again.',
     );
   }
+  // The handle is already consumed: a wrong client or resource ends the session rather
+  // than handing the token back to whoever presented it.
   const mismatch = mismatchReason(record, match);
   if (mismatch !== undefined) {
-    await ignoreRefreshStoreError(store.release(digest));
-    return stop(invalidGrant(mismatch));
+    return revokeAndReject(
+      store,
+      record.familyId,
+      `OAuth refresh ${mismatch}; revoking family ${record.familyId}`,
+      mismatch,
+    );
   }
   return { ok: true, value: { record, upstreamRefresh } };
 }
@@ -323,22 +233,22 @@ async function rotateRefreshGrant(input: {
     input.config,
     input.store,
     input.digest,
+    input.record,
     input.upstreamRefresh,
   );
   if (!rotated.ok) return rotated.error;
-  if (!rotated.value.refresh_token) {
-    await ignoreRefreshStoreError(input.store.delete(input.digest));
-    return invalidGrant('Upstream refresh did not rotate the refresh token');
-  }
 
   const minted = mintRotatedAccessToken(input, rotated.value);
   if (!minted) {
-    await ignoreRefreshStoreError(input.store.delete(input.digest));
+    await revokeQuietly(input.store, input.record.familyId);
     return invalidGrant('Upstream Lightdash credential expired before broker token issuance');
   }
 
   const next = mintRefreshHandle();
-  const stored = await storeRotatedHandle(input, rotated.value.refresh_token, next.digest);
+  // RFC 6749 §6: Lightdash MAY omit a new refresh token; keep the current one. Replay
+  // protection on the MCP leg comes from rotating the broker's own handle.
+  const upstreamRefreshToken = rotated.value.refresh_token ?? input.upstreamRefresh;
+  const stored = await storeRotatedHandle(input, upstreamRefreshToken, next.digest);
   if (!stored.ok) return stored.error;
   return {
     status: 200,
@@ -347,19 +257,31 @@ async function rotateRefreshGrant(input: {
       token_type: 'Bearer',
       expires_in: minted.expiresIn,
       refresh_token: next.token,
-      scope: input.record.scope,
     },
   };
 }
 
+/** Conservative upstream access lifetime when Lightdash omits `expires_in`. */
+export const DEFAULT_UPSTREAM_ACCESS_SECONDS = 3600;
+
+/**
+ * Access-token expiry for a refresh-enabled grant: the earliest of the upstream token's
+ * expiry (measured from when the exchange started), the immutable session end, and the
+ * independent access cap.
+ */
 export function cappedExpiryMs(
   nowMs: number,
   firstIssuedAtMs: number,
-  refresh: { maxSessionSeconds: number },
+  refresh: OAuthRefreshPolicy,
   upstreamExpiresIn: number | undefined,
 ): number {
-  const upstreamEnd = nowMs + (upstreamExpiresIn ?? 3600) * 1000;
-  return Math.min(upstreamEnd, sessionEndMs(firstIssuedAtMs, refresh.maxSessionSeconds));
+  const upstreamEnd = nowMs + (upstreamExpiresIn ?? DEFAULT_UPSTREAM_ACCESS_SECONDS) * 1000;
+  const accessCapEnd = nowMs + refresh.accessMaxSeconds * 1000;
+  return Math.min(
+    upstreamEnd,
+    accessCapEnd,
+    sessionEndMs(firstIssuedAtMs, refresh.maxSessionSeconds),
+  );
 }
 
 async function consumeOrUnavailable(
@@ -374,37 +296,46 @@ async function consumeOrUnavailable(
   }
 }
 
+/**
+ * Calls Lightdash once. Only a request that provably never reached Lightdash releases the
+ * handle for a retry. A definitive rejection or an unknown outcome (timeout, reset, 429,
+ * 5xx, malformed success) terminates the family: retrying could replay a refresh token that
+ * Lightdash already rotated (RFC §4.4, §5).
+ */
 async function refreshUpstream(
   config: McpHttpConfig,
   store: RefreshStore,
   digest: string,
+  record: RefreshStoreRecord,
   upstreamRefresh: string,
 ): Promise<Step<RotatedUpstream>> {
   try {
     return { ok: true, value: await refreshLightdashAccessToken(config, upstreamRefresh) };
   } catch (error) {
-    if (isRetryableLightdashTokenError(error)) {
+    const outcome = lightdashTokenOutcome(error);
+    if (outcome === undefined) throw error;
+    if (outcome === 'not_dispatched') {
       await ignoreRefreshStoreError(store.release(digest));
       return stop(unavailable('Upstream token refresh is unavailable'));
     }
-    if (error instanceof LightdashTokenRequestError) {
-      await ignoreRefreshStoreError(store.delete(digest));
-      return stop(invalidGrant('Upstream refresh was rejected'));
+    if (outcome === 'unknown') {
+      console.warn(`OAuth refresh upstream outcome unknown; ending family ${record.familyId}`);
     }
-    throw error;
+    await revokeQuietly(store, record.familyId);
+    return stop(invalidGrant(upstreamFailureDescription(outcome)));
   }
+}
+
+/** Revokes a refresh family, ignoring store outages (the tombstone write is best effort). */
+export async function revokeQuietly(store: RefreshStore, familyId: string): Promise<void> {
+  await ignoreRefreshStoreError(store.revokeFamily(familyId));
 }
 
 function mintRotatedAccessToken(
   input: {
     config: McpHttpConfig;
-    record: {
-      clientId: string;
-      resource: string;
-      scope?: string;
-      firstIssuedAtMs: number;
-    };
-    refresh: { maxSessionSeconds: number };
+    record: RefreshStoreRecord;
+    refresh: OAuthRefreshPolicy;
     nowMs: number;
   },
   rotated: { access_token: string; expires_in?: number },
@@ -414,7 +345,6 @@ function mintRotatedAccessToken(
       lightdashAccessToken: rotated.access_token,
       clientId: input.record.clientId,
       resource: input.record.resource,
-      scope: input.record.scope,
       expiresAtMs: cappedExpiryMs(
         input.nowMs,
         input.record.firstIssuedAtMs,
@@ -443,8 +373,8 @@ async function storeRotatedHandle(
       newRecord(
         {
           clientId: input.record.clientId,
+          clientKind: input.record.clientKind,
           resource: input.record.resource,
-          scope: input.record.scope,
         },
         input.refresh,
         upstreamRefreshToken,
@@ -466,7 +396,7 @@ async function storeRotatedHandle(
 }
 
 function newRecord(
-  issued: { clientId: string; resource: string; scope?: string },
+  issued: { clientId: string; clientKind: OAuthClientKind; resource: string },
   refresh: OAuthRefreshPolicy,
   upstreamRefreshToken: string,
   stored: { handleDigest: string; familyId: string; firstIssuedAtMs: number },
@@ -475,16 +405,16 @@ function newRecord(
     familyId: stored.familyId,
     firstIssuedAtMs: stored.firstIssuedAtMs,
     clientId: issued.clientId,
+    clientKind: issued.clientKind,
     resource: issued.resource,
-    scope: issued.scope,
     encryptedRefreshToken: encryptRefreshToken(
       decodeStoreKey(refresh.key.expose()),
       upstreamRefreshToken,
       cipherContext(stored.handleDigest, {
         familyId: stored.familyId,
         clientId: issued.clientId,
+        clientKind: issued.clientKind,
         resource: issued.resource,
-        scope: issued.scope,
         firstIssuedAtMs: stored.firstIssuedAtMs,
       }),
     ),

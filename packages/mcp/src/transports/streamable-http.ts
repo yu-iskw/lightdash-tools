@@ -10,14 +10,12 @@ import {
   MCP_AUTH_MODE_NONE,
   MCP_AUTH_MODE_SHARED_KEY,
 } from '../auth/auth-mode.js';
-import { resourceOriginForRequest } from '../auth/oauth-broker/invoke-origins.js';
 import { InMemoryOAuthBrokerStore } from '../auth/oauth-broker/pending-store.js';
 import {
   createOAuthBroker,
   isOAuthBrokerPath,
   type OAuthBroker,
 } from '../auth/oauth-broker/routes.js';
-import { createSealedClientCodec } from '../auth/oauth-broker/sealed-client.js';
 import { openClientDirectory } from '../auth/oauth-broker/stores/open-client-directory.js';
 import { openRefreshStore } from '../auth/oauth-broker/stores/open-refresh-store.js';
 import { createOAuthBearerProvider } from '../auth/providers/bearer-context-provider.js';
@@ -46,7 +44,6 @@ import {
   emitMcpHttpSecurityWarnings,
   type McpHttpConfig,
 } from '../config/load-mcp-config.js';
-import { requirePublicUrl } from '../config/public-url.js';
 import { getClient, getAuditLogPath, warnIgnoredCliGuardrailEnvVars } from '../config/runtime.js';
 import { validateAvailableProjectsConfig } from '../governance/available-projects.js';
 import {
@@ -337,12 +334,9 @@ export async function createStreamableHttpServer(
   httpConfig = resolveHttpConfig(inputConfig, port);
   const baseUrl = httpConfig.publicUrl ?? `http://${resolveListenHost(httpConfig.host)}:${port}`;
   if (httpConfig.authMode === MCP_AUTH_MODE_LIGHTDASH_OAUTH) {
-    const brokerStore =
-      httpConfig.oauthRefresh?.kind === 'sealed'
-        ? new InMemoryOAuthBrokerStore({ sealedClients: createSealedClientCodec(httpConfig) })
-        : clientDirectory
-          ? new InMemoryOAuthBrokerStore({ clientDirectory })
-          : undefined;
+    const brokerStore = clientDirectory
+      ? new InMemoryOAuthBrokerStore({ clientDirectory })
+      : undefined;
     oauthBroker = createOAuthBroker(httpConfig, brokerStore, refreshStore);
   }
 
@@ -464,19 +458,7 @@ async function handlePublicHttpPaths(
       : undefined;
   if (prmMcpPath !== undefined) {
     applyOptionalCorsHeaders(req, res, config, true);
-    sendJson(
-      res,
-      200,
-      buildOAuthProtectedResourceMetadata(
-        config,
-        prmMcpPath,
-        resourceOriginForRequest(
-          req,
-          config.invokeOrigins,
-          requirePublicUrl(config, 'OAuth resource origin'),
-        ),
-      ),
-    );
+    sendJson(res, 200, buildOAuthProtectedResourceMetadata(config, prmMcpPath));
     return true;
   }
 

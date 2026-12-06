@@ -18,6 +18,16 @@ export interface OAuthProtectedResourceMetadata {
   scopes_supported: string[];
 }
 
+/** Origin that serves every MCP resource: the PUBLIC_URL origin. */
+export function publicResourceOrigin(config: McpHttpConfig): string {
+  return new URL(requirePublicUrl(config, OAUTH_PROTECTED_RESOURCE_CONTEXT)).origin;
+}
+
+/** RFC 8707 resource URI of a profile MCP path. */
+export function protectedResourceUri(config: McpHttpConfig, mcpPath: string): string {
+  return `${publicResourceOrigin(config)}${normalizeMcpPath(mcpPath)}`;
+}
+
 /**
  * Builds MCP OAuth protected-resource metadata for a profile MCP path.
  * Callers must pass an explicit profile path (root PRM uses `config.mcpPath`).
@@ -25,16 +35,11 @@ export interface OAuthProtectedResourceMetadata {
 export function buildOAuthProtectedResourceMetadata(
   config: McpHttpConfig,
   mcpPath: string,
-  resourceOrigin: string,
 ): OAuthProtectedResourceMetadata {
-  const path = normalizeMcpPath(mcpPath);
-
-  // Broker mode: authorization_servers is the MCP host clients should use for AS
-  // discovery. On PUBLIC_URL that is the public origin. On an extra invoke origin
-  // it is that origin so private-network clients do not fetch public well-known.
+  // One canonical issuer (RFC 8414 §3.3, RFC 9207): PUBLIC_URL (ADR-0040).
   return {
-    resource: `${resourceOrigin}${path}`,
-    authorization_servers: [resourceOrigin],
+    resource: protectedResourceUri(config, mcpPath),
+    authorization_servers: [requirePublicUrl(config, OAUTH_PROTECTED_RESOURCE_CONTEXT)],
     bearer_methods_supported: ['header'],
     scopes_supported: config.scopesSupported,
   };
@@ -48,10 +53,9 @@ export function getProtectedResourceMetadataUrl(config: McpHttpConfig): string {
 export function getProtectedResourceMetadataPathUrl(
   config: McpHttpConfig,
   mcpPath: string,
-  resourceOrigin: string,
 ): string {
   const resourcePath = normalizeMcpPath(mcpPath).replace(/^\//, '');
-  return `${resourceOrigin}${OAUTH_PROTECTED_RESOURCE_ROOT}/${resourcePath}`;
+  return `${publicResourceOrigin(config)}${OAUTH_PROTECTED_RESOURCE_ROOT}/${resourcePath}`;
 }
 
 /**
