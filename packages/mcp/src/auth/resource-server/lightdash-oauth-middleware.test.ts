@@ -227,7 +227,7 @@ describe('authenticateLightdashOAuth', () => {
   });
 
   it('challenges and verifies against an extra invoke-origin resource when Host matches', async () => {
-    const invokeOrigin = new URL('http://mcp.ilb.internal');
+    const invokeOrigin = new URL('https://mcp.ilb.internal');
     const invokeConfig = makeTestMcpHttpConfig({
       oauthClientId: 'ld-client',
       oauthClientSecret: new SecretString('test-lightdash-confidential-client-secret'),
@@ -236,9 +236,9 @@ describe('authenticateLightdashOAuth', () => {
     });
     const invokeHeaders = {
       host: 'mcp.ilb.internal',
-      'x-forwarded-proto': 'http',
+      'x-forwarded-proto': 'https',
     };
-    const invokeResource = `http://mcp.ilb.internal${SEMANTIC_LAYER_PROFILE_PATH}`;
+    const invokeResource = `https://mcp.ilb.internal${SEMANTIC_LAYER_PROFILE_PATH}`;
 
     const challenge = await authenticateLightdashOAuth(
       createRequest(undefined, invokeHeaders),
@@ -248,7 +248,7 @@ describe('authenticateLightdashOAuth', () => {
     expect(challenge.ok).toBe(false);
     if (challenge.ok) return;
     expect(challenge.wwwAuthenticate).toContain(
-      'http://mcp.ilb.internal/.well-known/oauth-protected-resource/semantic-layer/v1/mcp',
+      'https://mcp.ilb.internal/.well-known/oauth-protected-resource/semantic-layer/v1/mcp',
     );
 
     vi.mocked(validateLightdashAccessToken).mockResolvedValue({

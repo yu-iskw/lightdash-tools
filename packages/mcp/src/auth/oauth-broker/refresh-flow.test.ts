@@ -398,7 +398,7 @@ describe('oauth refresh flow', () => {
     },
   );
 
-  it('rejects a refresh without resource before touching the handle', async () => {
+  it('rejects a refresh without resource, or with a scope, before touching the handle', async () => {
     const issued = await issueBrokerTokens({ access: 'ld-access', refresh: 'ld-refresh-1' });
     const broker = createOAuthBroker(issued.config, undefined, issued.store);
     vi.stubGlobal(
@@ -430,6 +430,15 @@ describe('oauth refresh flow', () => {
     const omitted = await post({ refresh_token: issued.refreshToken, client_id: issued.clientId });
     expect(omitted.statusCode).toBe(400);
     expect((omitted.body as { error: string }).error).toBe('invalid_request');
+
+    const scoped = await post({
+      refresh_token: issued.refreshToken,
+      client_id: issued.clientId,
+      resource: RESOURCE,
+      scope: 'mcp:read',
+    });
+    expect(scoped.statusCode).toBe(400);
+    expect((scoped.body as { error: string }).error).toBe('invalid_scope');
 
     const ok = await post({
       refresh_token: issued.refreshToken,

@@ -6,7 +6,6 @@ import { lightdashTokenOutcome, refreshLightdashAccessToken } from './lightdash-
 import { McpAccessTokenExpiredError, mintMcpAccessToken } from './mcp-access-token.js';
 import { decryptRefreshToken, encryptRefreshToken, RefreshCryptoError } from './refresh-crypto.js';
 import { ignoreRefreshStoreError, RefreshStoreError, sessionEndMs } from './refresh-store.js';
-import { openSealedRefreshToken, sealRefreshToken } from './sealed-refresh.js';
 
 import type { McpHttpConfig, OAuthRefreshPolicy } from '../../config/load-mcp-config.js';
 import type { IssuedAuthorizationCode } from './pending-store.js';
@@ -75,17 +74,6 @@ export async function attachRefreshToken(input: {
     );
     return { ok: true };
   }
-  if (refresh.kind === 'sealed') {
-    return {
-      ok: true,
-      refreshToken: sealRefreshToken(input.config, {
-        upstreamRefresh: upstream,
-        clientId: input.issued.clientId,
-        resource: input.issued.resource,
-        firstIssuedAtMs: input.nowMs,
-      }),
-    };
-  }
   if (!input.refreshStore) return { ok: true };
 
   const minted = mintRefreshHandle();
@@ -103,64 +91,6 @@ export async function attachRefreshToken(input: {
     throw error;
   }
   return { ok: true, refreshToken: minted.token };
-}
-
-async function handleSealedRefreshTokenGrant(input: {
-  config: McpHttpConfig;
-  refresh: RefreshLifetimePolicy;
-  refreshToken: string;
-  match: RefreshGrantMatcher;
-  nowMs: number;
-}): Promise<TokenEndpointResult> {
-  const opened = openSealedRefreshToken(input.config, input.refreshToken);
-  if (!opened) return invalidGrant(INVALID_REFRESH_TOKEN);
-
-  const mismatch = mismatchReason(opened, input.match);
-  if (mismatch !== undefined) return invalidGrant(mismatch);
-  if (input.nowMs >= sessionEndMs(opened.firstIssuedAtMs, input.refresh.maxSessionSeconds)) {
-    return invalidGrant('Session expired. Log in again.');
-  }
-
-  let rotated: RotatedUpstream;
-  try {
-    rotated = await refreshLightdashAccessToken(input.config, opened.upstreamRefresh);
-  } catch (error) {
-    // A sealed token has no server-side state to mark uncertain, so only a request that
-    // provably never reached Lightdash may be retried with the same token (RFC §5).
-    const outcome = lightdashTokenOutcome(error);
-    if (outcome === undefined) throw error;
-    if (outcome === 'not_dispatched') return unavailable('Upstream token refresh is unavailable');
-    return invalidGrant(upstreamFailureDescription(outcome));
-  }
-  if (!rotatesRefreshToken(rotated, opened.upstreamRefresh)) {
-    return invalidGrant(NOT_ROTATED);
-  }
-
-  const minted = mintRotatedAccessToken(
-    {
-      config: input.config,
-      record: opened,
-      refresh: input.refresh,
-      nowMs: input.nowMs,
-    },
-    rotated,
-  );
-  if (!minted) {
-    return invalidGrant('Upstream Lightdash credential expired before broker token issuance');
-  }
-
-  return {
-    status: 200,
-    body: {
-      access_token: minted.accessToken,
-      token_type: 'Bearer',
-      expires_in: minted.expiresIn,
-      refresh_token: sealRefreshToken(input.config, {
-        ...opened,
-        upstreamRefresh: rotated.refresh_token,
-      }),
-    },
-  };
 }
 
 /** What a refresh request must match. `resource` is already canonical and allowed. */
@@ -203,15 +133,6 @@ export async function handleRefreshTokenGrant(input: {
 
   const nowMs = input.nowMs ?? Date.now();
   const match: RefreshGrantMatcher = input;
-  if (refresh.kind === 'sealed') {
-    return handleSealedRefreshTokenGrant({
-      config: input.config,
-      refresh,
-      refreshToken: input.refreshToken,
-      match,
-      nowMs,
-    });
-  }
   if (!input.refreshStore) return unavailable(REFRESH_STORE_UNAVAILABLE);
 
   const digest = digestOfRefreshToken(input.refreshToken);

@@ -34,7 +34,6 @@ import {
   ENV_LIGHTDASH_TOOLS_MCP_VALIDATE_TOKEN,
   ENV_LIGHTDASH_TOOLS_MCP_MAX_SESSION_SECONDS,
   ENV_LIGHTDASH_TOOLS_OAUTH_ACCESS_MAX_SECONDS,
-  ENV_LIGHTDASH_TOOLS_OAUTH_ALLOW_EXPERIMENTAL_SEALED,
   ENV_LIGHTDASH_TOOLS_OAUTH_CLIENT_ID,
   ENV_LIGHTDASH_TOOLS_OAUTH_CLIENT_SECRET,
   ENV_LIGHTDASH_TOOLS_OAUTH_STORE,
@@ -196,12 +195,10 @@ export interface OAuthRefreshPolicy {
 }
 
 /**
- * Opt-in refresh (ADR-0037 store, ADR-0038 sealed).
- * Absent when `LIGHTDASH_TOOLS_OAUTH_STORE` is unset.
- * `sealed` keeps the upstream refresh token inside the MCP refresh token.
+ * Opt-in refresh with a server-side store (ADR-0037). Absent when
+ * `LIGHTDASH_TOOLS_OAUTH_STORE` is unset.
  */
 export type OAuthRefreshConfig =
-  | { kind: 'sealed'; maxSessionSeconds: number; accessMaxSeconds: number }
   | (OAuthRefreshPolicy & {
       kind: 'firestore';
       firestoreProjectId: string;
@@ -229,7 +226,7 @@ export interface McpHttpConfig {
   oauthClientId?: string;
   /** Server-held Lightdash OAuth application client secret (broker mode). */
   oauthClientSecret?: SecretString;
-  /** Set when optional refresh is enabled (a store, or sealed tokens). */
+  /** Set when optional refresh is enabled (a store). */
   oauthRefresh?: OAuthRefreshConfig;
   /** Client registration and consent policy. Set in OAuth mode; defaults to DCR + consent. */
   oauthClientPolicy?: OAuthClientPolicy;
@@ -312,25 +309,6 @@ function emitLightdashOAuthSecurityWarnings(config: McpHttpConfig): void {
   }
 
   emitNgrokFreeInterstitialWarning(config.publicUrl);
-  emitInvokeOriginWarnings(config);
-}
-
-function emitInvokeOriginWarnings(config: McpHttpConfig): void {
-  const cleartext = config.invokeOrigins.filter(
-    (origin) => origin.protocol === 'http:' && !isLocalHttpOrigin(origin.origin),
-  );
-  if (cleartext.length === 0) {
-    return;
-  }
-
-  const listed = cleartext.map((origin) => origin.origin).join(', ');
-  console.warn(
-    `Warning: ${ENV_LIGHTDASH_TOOLS_MCP_INVOKE_ORIGINS} includes non-loopback http origins (${listed}). ` +
-      'On those Hosts, token/DCR and PRM advertise the invoke origin while issuer/authorize stay on ' +
-      `${ENV_LIGHTDASH_TOOLS_MCP_PUBLIC_URL}. This is an intentional RFC 8414 issuer split; ` +
-      '@modelcontextprotocol/client v2 will reject HTTP invoke origins. Point that SDK at public HTTPS. ' +
-      'Do not serve extra origins as the public VIP Host.',
-  );
 }
 
 /** Free ngrok serves ERR_NGROK_6024 for browser-UA GETs; Cursor's post-callback rediscovery uses Mozilla UA. */
@@ -441,13 +419,10 @@ function resolveOAuthRefresh(
 ): OAuthRefreshConfig | undefined {
   const kindRaw = readEnv(ENV_LIGHTDASH_TOOLS_OAUTH_STORE, env);
   if (kindRaw === undefined) {
-    for (const name of [
-      ENV_LIGHTDASH_TOOLS_OAUTH_ALLOW_EXPERIMENTAL_SEALED,
-      ENV_LIGHTDASH_TOOLS_OAUTH_ACCESS_MAX_SECONDS,
-    ]) {
-      if (readEnv(name, env) !== undefined) {
-        throw new Error(`${name} requires ${ENV_LIGHTDASH_TOOLS_OAUTH_STORE} to be set`);
-      }
+    if (readEnv(ENV_LIGHTDASH_TOOLS_OAUTH_ACCESS_MAX_SECONDS, env) !== undefined) {
+      throw new Error(
+        `${ENV_LIGHTDASH_TOOLS_OAUTH_ACCESS_MAX_SECONDS} requires ${ENV_LIGHTDASH_TOOLS_OAUTH_STORE} to be set`,
+      );
     }
     return undefined;
   }
@@ -455,18 +430,9 @@ function resolveOAuthRefresh(
   if (authMode !== MCP_AUTH_MODE_LIGHTDASH_OAUTH) {
     throw new Error(`${ENV_LIGHTDASH_TOOLS_OAUTH_STORE} requires hosted OAuth credentials`);
   }
-  if (kindRaw === 'sealed') {
-    assertExperimentalSealedAccepted(env);
-    return {
-      kind: 'sealed',
-      maxSessionSeconds: readMaxSessionSeconds(env, MAX_SEALED_SESSION_SECONDS),
-      accessMaxSeconds: readAccessMaxSeconds(env),
-    };
-  }
   if (!isOAuthRefreshStoreKind(kindRaw)) {
-    throw new Error(
-      `${ENV_LIGHTDASH_TOOLS_OAUTH_STORE} must be sealed, postgres, redis, or firestore`,
-    );
+    // `sealed` (ADR-0038) was removed: a sealed refresh token cannot be revoked (ADR-0040).
+    throw new Error(`${ENV_LIGHTDASH_TOOLS_OAUTH_STORE} must be postgres, redis, or firestore`);
   }
 
   const keyRaw = requireRefreshEnv(ENV_LIGHTDASH_TOOLS_OAUTH_STORE_KEY, env);
@@ -490,32 +456,9 @@ function resolveOAuthRefresh(
 
 /** Persistent refresh session ceiling: 90 days (RFC §3.1 standard enterprise bound). */
 const MAX_STORE_SESSION_SECONDS = 90 * 24 * 60 * 60;
-/** Experimental sealed refresh session ceiling: 7 days (RFC §3.1). */
-const MAX_SEALED_SESSION_SECONDS = 7 * 24 * 60 * 60;
 const MIN_ACCESS_MAX_SECONDS = 60;
 const MAX_ACCESS_MAX_SECONDS = 3600;
 const DEFAULT_ACCESS_MAX_SECONDS = 900;
-
-function assertExperimentalSealedAccepted(env: NodeJS.ProcessEnv): void {
-  const accepted = parseBooleanEnv(
-    ENV_LIGHTDASH_TOOLS_OAUTH_ALLOW_EXPERIMENTAL_SEALED,
-    readEnv(ENV_LIGHTDASH_TOOLS_OAUTH_ALLOW_EXPERIMENTAL_SEALED, env),
-    false,
-  );
-  if (accepted) {
-    console.warn(
-      `Warning: ${ENV_LIGHTDASH_TOOLS_OAUTH_STORE}=sealed is experimental. A copied sealed refresh ` +
-        'token can be replayed until the session cap unless the upstream Lightdash grant detects ' +
-        'reuse. This is a risk acceptance, not a supported production configuration.',
-    );
-    return;
-  }
-  throw new Error(
-    `${ENV_LIGHTDASH_TOOLS_OAUTH_STORE}=sealed is experimental: it has no local refresh replay ` +
-      `protection. Set ${ENV_LIGHTDASH_TOOLS_OAUTH_ALLOW_EXPERIMENTAL_SEALED}=true to accept the ` +
-      'risk, or use a persistent store (firestore, postgres, redis).',
-  );
-}
 
 function readMaxSessionSeconds(env: NodeJS.ProcessEnv, ceiling: number): number {
   const maxRaw = requireRefreshEnv(ENV_LIGHTDASH_TOOLS_MCP_MAX_SESSION_SECONDS, env);

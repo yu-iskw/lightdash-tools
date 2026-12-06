@@ -105,10 +105,11 @@ describe('streamable HTTP OAuth metadata', () => {
     const metadata = buildOAuthProtectedResourceMetadata(
       oauthConfig,
       SEMANTIC_LAYER_PROFILE_PATH,
-      'http://mcp.ilb.internal',
+      'https://mcp.ilb.internal',
     );
-    expect(metadata.resource).toBe('http://mcp.ilb.internal/semantic-layer/v1/mcp');
-    expect(metadata.authorization_servers).toEqual(['http://mcp.ilb.internal']);
+    expect(metadata.resource).toBe('https://mcp.ilb.internal/semantic-layer/v1/mcp');
+    // One canonical issuer: the extra origin still names PUBLIC_URL (RFC 8414 §3.3).
+    expect(metadata.authorization_servers).toEqual(['https://mcp.example.com']);
   });
 
   it('builds organization-audit protected resource metadata', () => {

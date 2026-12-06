@@ -6,6 +6,8 @@ Date: 2026-08-20
 
 Accepted
 
+Amended by [40. MCP OAuth broker consent policy and fail-closed refresh](0040-mcp-oauth-broker-consent-policy-and-fail-closed-refresh.md): `authorization_servers` and the OAuth endpoints no longer follow the request host (one canonical issuer, decision 10), and extra origins must be https or loopback http.
+
 Amends [7. MCP HTTP transport, OAuth broker, SDK v2](0007-mcp-http-transport-auth-modes-sdk-v2.md)
 
 Amends [26. MCP OAuth uses a dual-leg, resource-bound token boundary](0026-mcp-oauth-dual-leg-token-boundary.md)

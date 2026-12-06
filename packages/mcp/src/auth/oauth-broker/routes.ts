@@ -21,7 +21,7 @@ import {
   sendHtml,
   setFlowCookie,
 } from './consent.js';
-import { allowedResourceOrigins, resourceOriginForRequest } from './invoke-origins.js';
+import { allowedResourceOrigins } from './invoke-origins.js';
 import {
   buildLightdashAuthorizeUrl,
   exchangeLightdashAuthorizationCode,
@@ -201,10 +201,16 @@ function clientAllowsRedirect(client: ResolvedClient, redirectUri: string): bool
   );
 }
 
-type ParamFail = TokenErrorResult & { ok: false };
+/**
+ * A 400 OAuth error before any state is touched. `redirect` is set once the client and
+ * its redirect URI are proven, so the error goes back to the client (RFC 6749 §4.1.2.1).
+ */
+type ParamFail = TokenErrorResult & {
+  ok: false;
+  redirect?: { redirectUri: string; clientState?: string };
+};
 type AuthorizeParsed = { ok: true; client: ResolvedClient; request: AuthorizationRequest };
 
-/** A 400 OAuth error before any state is touched. */
 function oauthError(error: string, description: string): ParamFail {
   return { ok: false, status: 400, body: { error, error_description: description } };
 }
@@ -232,9 +238,9 @@ async function parseClientAndRedirect(
 }
 
 /**
- * Validates an authorization request. Errors are returned as JSON and never redirected:
- * before the redirect URI is proven, redirecting would be an open redirect, and after it
- * the broker still prefers a visible error to a silent bounce.
+ * Validates an authorization request. Until the client and redirect URI are proven, errors
+ * are local JSON (redirecting would be an open redirect). After that, errors are redirected
+ * to the client with `state` and `iss` (RFC 6749 §4.1.2.1, RFC 9207).
  */
 async function parseAuthorizeRequest(
   ctx: BrokerContext,
@@ -244,14 +250,21 @@ async function parseAuthorizeRequest(
   if (invalid !== undefined) {
     return oauthError(INVALID_REQUEST, `Parameter ${invalid} is repeated or too long`);
   }
-  if (query.get('response_type') !== 'code') {
-    return oauthError('unsupported_response_type', 'Only response_type=code is supported');
-  }
-
   const registered = await parseClientAndRedirect(ctx, query);
   if (!registered.ok) return registered;
-  const flow = parseFlowParams(ctx, query);
-  if (!flow.ok) return flow;
+  const flow =
+    query.get('response_type') === 'code'
+      ? parseFlowParams(ctx, query)
+      : oauthError('unsupported_response_type', 'Only response_type=code is supported');
+  if (!flow.ok) {
+    return {
+      ...flow,
+      redirect: {
+        redirectUri: registered.redirectUri,
+        clientState: query.get('state') ?? undefined,
+      },
+    };
+  }
 
   return {
     ok: true,
@@ -267,7 +280,7 @@ async function parseAuthorizeRequest(
   };
 }
 
-/** PKCE challenge and single MCP resource of an authorization request; client `scope` is ignored. */
+/** PKCE challenge, single MCP resource and no scope of an authorization request. */
 function parseFlowParams(
   ctx: BrokerContext,
   query: URLSearchParams,
@@ -287,7 +300,21 @@ function parseFlowParams(
   }
   const target = parseResource(ctx, resources[0]!);
   if (!target.ok) return target;
+  const scope = refuseScope(query);
+  if (scope) return scope;
   return { ok: true, codeChallenge, resource: target.resource };
+}
+
+/**
+ * The broker grants no OAuth scopes: authorization is the MCP profile plus Lightdash RBAC.
+ * A non-empty `scope` is refused rather than silently ignored (RFC 6749 §3.3).
+ */
+function refuseScope(params: URLSearchParams): ParamFail | undefined {
+  if (!params.get('scope')) return undefined;
+  return oauthError(
+    'invalid_scope',
+    'This server grants no OAuth scopes; omit the scope parameter',
+  );
 }
 
 /** Shared by authorize and refresh: the resource must be an enabled profile endpoint. */
@@ -333,7 +360,11 @@ async function handleAuthorizeGet(
 ): Promise<void> {
   const parsed = await parseAuthorizeRequest(ctx, readQuery(req));
   if (!parsed.ok) {
-    sendJson(res, parsed.status, parsed.body);
+    if (parsed.redirect) {
+      redirectToClient(ctx, res, parsed.redirect, parsed.body, []);
+    } else {
+      sendJson(res, parsed.status, parsed.body);
+    }
     return;
   }
 
@@ -436,7 +467,7 @@ function redirectToClient(
   ctx: BrokerContext,
   res: ServerResponse,
   flow: { redirectUri: string; clientState?: string },
-  params: { code: string } | { error: string },
+  params: { code: string } | { error: string; error_description?: string },
   cookies: string[],
 ): void {
   const target = new URL(flow.redirectUri);
@@ -712,6 +743,8 @@ async function parseRefreshRequest(
   }
   const target = parseResource(ctx, resource);
   if (!target.ok) return target;
+  const scope = refuseScope(params);
+  if (scope) return scope;
   // A removed managed client, or any dynamic client once registration is disabled, can no
   // longer renew. Dynamic registration expiry is not enforced here yet: registrations live
   // 24h while refresh sessions are longer (aligned in the grant v2 work, RFC §9.1).
@@ -725,7 +758,7 @@ async function handleRefreshGrant(
   params: URLSearchParams,
 ): Promise<void> {
   const { config, refreshStore } = ctx;
-  if (!config.oauthRefresh || (config.oauthRefresh.kind !== 'sealed' && !refreshStore)) {
+  if (!config.oauthRefresh || !refreshStore) {
     const unsupported = unsupportedGrantType();
     sendJson(res, unsupported.status, unsupported.body);
     return;
@@ -801,15 +834,8 @@ async function handleRegister(
   });
 }
 
-function handleAsMetadata(ctx: BrokerContext, req: IncomingMessage, res: ServerResponse): void {
-  sendJson(
-    res,
-    200,
-    buildBrokerAuthorizationServerMetadata(
-      ctx.config,
-      resourceOriginForRequest(req, ctx.config.invokeOrigins, ctx.issuer),
-    ),
-  );
+function handleAsMetadata(ctx: BrokerContext, res: ServerResponse): void {
+  sendJson(res, 200, buildBrokerAuthorizationServerMetadata(ctx.config));
 }
 
 const BROKER_PATHS: ReadonlySet<string> = new Set([
@@ -829,7 +855,7 @@ export function isOAuthBrokerPath(path: string): boolean {
  * Creates the OAuth broker request handler for co-located AS façade routes.
  * Consent challenges, pending authorizations and codes are process-local, so `/oauth/*`
  * still needs sticky routing or one replica. Client registrations follow the OAuth
- * store when it is on, or live inside `client_id` when refresh is sealed.
+ * store when it is on.
  * Issued MCP access tokens are self-contained.
  */
 export function createOAuthBroker(
@@ -837,7 +863,7 @@ export function createOAuthBroker(
   store: OAuthBrokerStore = new InMemoryOAuthBrokerStore(),
   refreshStore?: RefreshStore,
 ): OAuthBroker {
-  if (config.oauthRefresh && config.oauthRefresh.kind !== 'sealed' && !refreshStore) {
+  if (config.oauthRefresh && !refreshStore) {
     throw new Error('OAuth refresh is configured but no refresh store was opened');
   }
   const issuer = requirePublicUrl(config, 'OAuth issuer');
@@ -861,7 +887,7 @@ export function createOAuthBroker(
       }
 
       if (path === OAUTH_AUTHORIZATION_SERVER_METADATA_PATH && req.method === 'GET') {
-        handleAsMetadata(ctx, req, res);
+        handleAsMetadata(ctx, res);
         return true;
       }
 

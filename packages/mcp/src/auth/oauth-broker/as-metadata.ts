@@ -23,21 +23,19 @@ export function brokerGrantTypes(config: McpHttpConfig): string[] {
 }
 
 /**
- * RFC 8414 metadata for the MCP-hosted OAuth broker (issuer = PUBLIC_URL).
- * On an extra invoke origin, token/DCR URLs move to that origin; issuer and
- * authorize stay on PUBLIC_URL (intentional RFC 8414 split).
+ * RFC 8414 metadata for the MCP-hosted OAuth broker. The issuer is PUBLIC_URL and every
+ * endpoint lives on it, whichever origin served the request (one canonical issuer).
  */
 export function buildBrokerAuthorizationServerMetadata(
   config: McpHttpConfig,
-  tokenOrigin: string,
 ): AuthorizationServerMetadata {
   const issuer = requirePublicUrl(config, 'authorization server metadata');
   return {
     issuer,
     authorization_endpoint: `${issuer}${OAUTH_AUTHORIZE_PATH}`,
-    token_endpoint: `${tokenOrigin}${OAUTH_TOKEN_PATH}`,
+    token_endpoint: `${issuer}${OAUTH_TOKEN_PATH}`,
     ...(oauthClientPolicyOf(config).dynamicRegistration
-      ? { registration_endpoint: `${tokenOrigin}${OAUTH_REGISTER_PATH}` }
+      ? { registration_endpoint: `${issuer}${OAUTH_REGISTER_PATH}` }
       : {}),
     response_types_supported: ['code'],
     grant_types_supported: brokerGrantTypes(config),

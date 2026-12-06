@@ -14,7 +14,7 @@ export interface LightdashTokenResponse {
 
 /** Upstream bodies larger than this are treated as malformed and never parsed. */
 export const LIGHTDASH_TOKEN_MAX_RESPONSE_BYTES = 64 * 1024;
-const MAX_UPSTREAM_TOKEN_LENGTH = 8 * 1024;
+export const MAX_UPSTREAM_TOKEN_LENGTH = 8 * 1024;
 const MAX_EXPIRES_IN_SECONDS = 366 * 24 * 60 * 60;
 const LIGHTDASH_TOKEN_TIMEOUT_MS = 30_000;
 const OAUTH_ERROR_CODE_RE = /^[A-Za-z0-9_-]{1,64}$/;

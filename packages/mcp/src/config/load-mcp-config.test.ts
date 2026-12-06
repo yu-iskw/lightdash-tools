@@ -22,7 +22,6 @@ import {
   ENV_LIGHTDASH_TOOLS_MCP_VALIDATE_TOKEN,
   ENV_LIGHTDASH_TOOLS_MCP_MAX_SESSION_SECONDS,
   ENV_LIGHTDASH_TOOLS_OAUTH_ACCESS_MAX_SECONDS,
-  ENV_LIGHTDASH_TOOLS_OAUTH_ALLOW_EXPERIMENTAL_SEALED,
   ENV_LIGHTDASH_TOOLS_OAUTH_DYNAMIC_REGISTRATION,
   ENV_LIGHTDASH_TOOLS_OAUTH_CLIENT_ID,
   ENV_LIGHTDASH_TOOLS_OAUTH_CLIENT_SECRET,
@@ -281,14 +280,14 @@ describe('loadMcpHttpConfig', () => {
     expect(config.publicUrl).toBe('http://127.0.0.1:3100');
   });
 
-  it('parses extra invoke origins in OAuth mode including non-loopback http', () => {
+  it('parses extra invoke origins in OAuth mode', () => {
     setOAuthCreds();
     process.env[ENV_LIGHTDASH_TOOLS_MCP_INVOKE_ORIGINS] =
-      'http://mcp.ilb.internal, https://mcp.example.com';
+      'https://mcp.ilb.internal, https://mcp.example.com';
 
     const config = loadMcpHttpConfig();
     expect(config.invokeOrigins.map((origin) => origin.origin)).toEqual([
-      'http://mcp.ilb.internal',
+      'https://mcp.ilb.internal',
     ]);
   });
 
@@ -309,14 +308,10 @@ describe('loadMcpHttpConfig', () => {
     expect(config.invokeOrigins).toEqual([]);
   });
 
-  it('warns for non-loopback http invoke origins', () => {
+  it('refuses non-loopback http invoke origins at startup', () => {
     setOAuthCreds();
     process.env[ENV_LIGHTDASH_TOOLS_MCP_INVOKE_ORIGINS] = 'http://mcp.ilb.internal';
-    const config = loadMcpHttpConfig();
-    emitMcpHttpSecurityWarnings(config);
-    expect(vi.mocked(console.warn).mock.calls.flat().join('\n')).toMatch(
-      /non-loopback http origins/,
-    );
+    expect(() => loadMcpHttpConfig()).toThrow(/must be https, or http on loopback/);
   });
 
   it('rejects VALIDATE_TOKEN=false in production', () => {
@@ -441,25 +436,11 @@ describe('loadMcpHttpConfig', () => {
     expect(config.allowedOrigins).toEqual([]);
   });
 
-  it('loads sealed refresh only with explicit experimental risk acceptance', () => {
+  it('refuses the removed sealed refresh mode', () => {
     setOAuthCreds();
     process.env[ENV_LIGHTDASH_TOOLS_OAUTH_STORE] = 'sealed';
-    expect(() => loadMcpHttpConfig()).toThrow(ENV_LIGHTDASH_TOOLS_OAUTH_ALLOW_EXPERIMENTAL_SEALED);
-
-    process.env[ENV_LIGHTDASH_TOOLS_OAUTH_ALLOW_EXPERIMENTAL_SEALED] = 'true';
-    expect(() => loadMcpHttpConfig()).toThrow(ENV_LIGHTDASH_TOOLS_MCP_MAX_SESSION_SECONDS);
-
-    process.env[ENV_LIGHTDASH_TOOLS_MCP_MAX_SESSION_SECONDS] = '604801';
-    expect(() => loadMcpHttpConfig()).toThrow('from 1 to 604800');
-
     process.env[ENV_LIGHTDASH_TOOLS_MCP_MAX_SESSION_SECONDS] = '604800';
-    const config = loadMcpHttpConfig();
-    expect(config.oauthRefresh).toEqual({
-      kind: 'sealed',
-      maxSessionSeconds: 604800,
-      accessMaxSeconds: 900,
-    });
-    expect(console.warn).toHaveBeenCalledWith(expect.stringContaining('experimental'));
+    expect(() => loadMcpHttpConfig()).toThrow('must be postgres, redis, or firestore');
   });
 
   it('bounds the access cap and rejects refresh-only settings without a store', () => {
@@ -505,7 +486,7 @@ describe('loadMcpHttpConfig', () => {
     setOAuthCreds();
     process.env[ENV_LIGHTDASH_TOOLS_OAUTH_STORE] = 'memory';
     process.env[ENV_LIGHTDASH_TOOLS_MCP_MAX_SESSION_SECONDS] = '60';
-    expect(() => loadMcpHttpConfig()).toThrow('sealed, postgres, redis, or firestore');
+    expect(() => loadMcpHttpConfig()).toThrow('must be postgres, redis, or firestore');
   });
 
   it('leaves refresh disabled when the store env is unset', () => {

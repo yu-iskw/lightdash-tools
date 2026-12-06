@@ -1,4 +1,5 @@
 import { ENV_LIGHTDASH_TOOLS_MCP_INVOKE_ORIGINS } from '../../config/env.js';
+import { isLocalHttpOrigin } from '../../config/normalize-url.js';
 
 import type { IncomingMessage } from 'node:http';
 
@@ -17,6 +18,12 @@ function parseOneInvokeOrigin(raw: string): URL {
     parsed.password !== ''
   ) {
     throw new Error(`${INVOKE_ORIGIN_ABSOLUTE_ERROR} (got ${raw})`);
+  }
+  if (parsed.protocol === 'http:' && !isLocalHttpOrigin(parsed.origin)) {
+    // MCP clients must reach OAuth over TLS; cleartext is allowed only for loopback.
+    throw new Error(
+      `${ENV_LIGHTDASH_TOOLS_MCP_INVOKE_ORIGINS} entries must be https, or http on loopback (got ${raw})`,
+    );
   }
   if (parsed.pathname !== '/' || parsed.search !== '' || parsed.hash !== '') {
     throw new Error(

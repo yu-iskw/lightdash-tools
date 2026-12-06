@@ -15,7 +15,7 @@ import type { McpHttpServer, MockLightdashServer } from './http.integration.help
 
 describe('MCP HTTP extra invoke-origin OAuth', () => {
   const invokeHost = 'mcp.ilb.internal';
-  const invokeOrigin = `http://${invokeHost}`;
+  const invokeOrigin = `https://${invokeHost}`;
   let mockLightdash: MockLightdashServer;
   let mcpServer: McpHttpServer;
 
@@ -52,8 +52,8 @@ describe('MCP HTTP extra invoke-origin OAuth', () => {
     expect(asBody.token_endpoint).toBe(`${mcpServer.baseUrl}/oauth/token`);
   });
 
-  it('advertises invoke-origin PRM and token/DCR when Host matches', async () => {
-    const headers = { host: invokeHost, 'x-forwarded-proto': 'http' };
+  it('advertises the invoke-origin resource with the one canonical issuer when Host matches', async () => {
+    const headers = { host: invokeHost, 'x-forwarded-proto': 'https' };
     const prm = await nodeRequest({
       baseUrl: mcpServer.baseUrl,
       path: '/.well-known/oauth-protected-resource',
@@ -62,7 +62,7 @@ describe('MCP HTTP extra invoke-origin OAuth', () => {
     expect(prm.status).toBe(200);
     expect(prm.json).toEqual({
       resource: `${invokeOrigin}/semantic-layer/v1/mcp`,
-      authorization_servers: [invokeOrigin],
+      authorization_servers: [mcpServer.baseUrl],
       bearer_methods_supported: ['header'],
       scopes_supported: [],
     });
@@ -81,15 +81,15 @@ describe('MCP HTTP extra invoke-origin OAuth', () => {
     };
     expect(asBody.issuer).toBe(mcpServer.baseUrl);
     expect(asBody.authorization_endpoint).toBe(`${mcpServer.baseUrl}/oauth/authorize`);
-    expect(asBody.token_endpoint).toBe(`${invokeOrigin}/oauth/token`);
-    expect(asBody.registration_endpoint).toBe(`${invokeOrigin}/oauth/register`);
+    expect(asBody.token_endpoint).toBe(`${mcpServer.baseUrl}/oauth/token`);
+    expect(asBody.registration_endpoint).toBe(`${mcpServer.baseUrl}/oauth/register`);
   });
 
   it('does not inherit invoke metadata for the same hostname on another port', async () => {
     const prm = await nodeRequest({
       baseUrl: mcpServer.baseUrl,
       path: '/.well-known/oauth-protected-resource',
-      headers: { host: `${invokeHost}:9999`, 'x-forwarded-proto': 'http' },
+      headers: { host: `${invokeHost}:9999`, 'x-forwarded-proto': 'https' },
     });
     expect(prm.status).toBe(200);
     const body = prm.json as { authorization_servers: string[] };
@@ -100,7 +100,7 @@ describe('MCP HTTP extra invoke-origin OAuth', () => {
     const invokeToken = brokerAccessToken(invokeOrigin, TOKEN_A);
     const invokeHeaders = {
       host: invokeHost,
-      'x-forwarded-proto': 'http',
+      'x-forwarded-proto': 'https',
       'content-type': 'application/json',
       accept: 'application/json, text/event-stream',
       authorization: `Bearer ${invokeToken}`,
@@ -127,7 +127,7 @@ describe('MCP HTTP extra invoke-origin OAuth', () => {
       method: 'POST',
       headers: {
         host: invokeHost,
-        'x-forwarded-proto': 'http',
+        'x-forwarded-proto': 'https',
         'content-type': 'application/json',
         accept: 'application/json, text/event-stream',
         authorization: `Bearer ${publicToken}`,

@@ -54,12 +54,6 @@ export const ENV_LIGHTDASH_TOOLS_OAUTH_STORE_FIRESTORE_PROJECT =
   'LIGHTDASH_TOOLS_OAUTH_STORE_FIRESTORE_PROJECT';
 export const ENV_LIGHTDASH_TOOLS_OAUTH_STORE_FIRESTORE_COLLECTION =
   'LIGHTDASH_TOOLS_OAUTH_STORE_FIRESTORE_COLLECTION';
-/**
- * Explicit risk acceptance for `LIGHTDASH_TOOLS_OAUTH_STORE=sealed` (RFC SEC-01). Sealed refresh
- * has no local replay protection; it stays experimental until upstream evidence proves otherwise.
- */
-export const ENV_LIGHTDASH_TOOLS_OAUTH_ALLOW_EXPERIMENTAL_SEALED =
-  'LIGHTDASH_TOOLS_OAUTH_ALLOW_EXPERIMENTAL_SEALED';
 /** Cap on each broker access token for refresh-enabled grants, in seconds (60–3600, default 900). */
 export const ENV_LIGHTDASH_TOOLS_OAUTH_ACCESS_MAX_SECONDS =
   'LIGHTDASH_TOOLS_OAUTH_ACCESS_MAX_SECONDS';

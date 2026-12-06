@@ -8,8 +8,18 @@ describe('client redirect URIs', () => {
     ['https://client.example/cb', true],
     ['http://127.0.0.1:8787/cb', true],
     ['http://localhost:8787/cb', true],
+    ['http://[::1]:8787/cb', true],
     ['cursor://anysphere.cursor-mcp/oauth/callback', true],
+    ['com.example.app:/oauth/callback', true],
+    ['com.example.app://oauth/callback', true],
     ['http://client.example/cb', false],
+    ['myapp://cb', false],
+    ['mailto:attacker@example.com', false],
+    ['tel:+15551234567', false],
+    ['ftp://client.example/cb', false],
+    ['ws://127.0.0.1/cb', false],
+    ['vbscript:msgbox(1)', false],
+    ['blob:https://client.example/uuid', false],
     ['https://client.example/cb#frag', false],
     ['https://user:pw@client.example/cb', false],
     ['javascript:alert(1)', false],
@@ -42,7 +52,8 @@ describe('client redirect URIs', () => {
 
 describe('OAuth parameters', () => {
   it('flags duplicated singletons and oversized values', () => {
-    expect(findInvalidParam(new URLSearchParams('client_id=a&scope=b&scope=c'))).toBeUndefined();
+    expect(findInvalidParam(new URLSearchParams('client_id=a&scope=b'))).toBeUndefined();
+    expect(findInvalidParam(new URLSearchParams('scope=b&scope=c'))).toBe('scope');
     expect(findInvalidParam(new URLSearchParams('client_id=a&client_id=b'))).toBe('client_id');
     expect(findInvalidParam(new URLSearchParams(`extra=${'x'.repeat(16 * 1024 + 1)}`))).toBe(
       'extra',

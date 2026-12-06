@@ -19,26 +19,33 @@ describe('parseInvokeOrigins', () => {
     expect(parseInvokeOrigins('  ', 'https://mcp.example.com')).toEqual([]);
   });
 
-  it('parses comma-separated http(s) origins and skips the public URL', () => {
+  it('parses comma-separated https and loopback http origins and skips the public URL', () => {
     const parsed = parseInvokeOrigins(
-      ` ${ILB}, https://mcp.example.com, http://other.internal:8080 `,
+      ' https://mcp.ilb.internal, https://mcp.example.com, http://127.0.0.1:8080, http://[::1]:8080 ',
       'https://mcp.example.com',
     );
     expect(parsed.map((origin) => origin.origin)).toEqual([
-      'http://mcp.ilb.internal',
-      'http://other.internal:8080',
+      'https://mcp.ilb.internal',
+      'http://127.0.0.1:8080',
+      'http://[::1]:8080',
     ]);
   });
 
-  it('strips default ports so http://host:80 matches http://host', () => {
-    const parsed = parseInvokeOrigins('http://mcp.ilb.internal:80', 'https://mcp.example.com');
+  it('refuses a non-loopback http origin: OAuth needs TLS', () => {
+    expect(() => parseInvokeOrigins(ILB, 'https://mcp.example.com')).toThrow(
+      /must be https, or http on loopback/,
+    );
+  });
+
+  it('strips default ports so https://host:443 matches https://host', () => {
+    const parsed = parseInvokeOrigins('https://mcp.ilb.internal:443', 'https://mcp.example.com');
     expect(parsed).toHaveLength(1);
-    expect(parsed[0]!.origin).toBe(ILB);
+    expect(parsed[0]!.origin).toBe('https://mcp.ilb.internal');
   });
 
   it('rejects a path, query, fragment, or non-http scheme', () => {
     expect(() =>
-      parseInvokeOrigins('http://mcp.ilb.internal/v1', 'https://mcp.example.com'),
+      parseInvokeOrigins('https://mcp.ilb.internal/v1', 'https://mcp.example.com'),
     ).toThrow(/without a path/);
     expect(() => parseInvokeOrigins('not-a-url', 'https://mcp.example.com')).toThrow(
       /absolute http\(s\) origins/,
@@ -50,7 +57,8 @@ describe('parseInvokeOrigins', () => {
 });
 
 describe('originFromHostHeader / matchInvokeOrigin', () => {
-  const invokeOrigins = parseInvokeOrigins(ILB, 'https://mcp.example.com');
+  // Matching only; parseInvokeOrigins would refuse this cleartext origin.
+  const invokeOrigins = [new URL(ILB)];
 
   it('matches Host + http scheme to the listed origin', () => {
     expect(matchInvokeOrigin('mcp.ilb.internal', 'http', invokeOrigins)?.origin).toBe(ILB);

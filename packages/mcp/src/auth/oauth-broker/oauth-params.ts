@@ -17,6 +17,7 @@ const SINGLETON_PARAMS = [
   'client_id',
   'client_secret',
   'refresh_token',
+  'scope',
   'resource',
   'code',
   'redirect_uri',

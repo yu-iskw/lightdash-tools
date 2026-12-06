@@ -96,15 +96,17 @@ export function mintMcpAccessToken(
   ]);
   const tag = cipher.getAuthTag();
 
-  return {
-    accessToken: [
-      TOKEN_PREFIX,
-      iv.toString('base64url'),
-      ciphertext.toString('base64url'),
-      tag.toString('base64url'),
-    ].join('.'),
-    expiresIn,
-  };
+  const accessToken = [
+    TOKEN_PREFIX,
+    iv.toString('base64url'),
+    ciphertext.toString('base64url'),
+    tag.toString('base64url'),
+  ].join('.');
+  // Never issue a token that verifyMcpAccessToken would refuse.
+  if (accessToken.length > MAX_TOKEN_LENGTH) {
+    throw new Error('MCP access token would exceed the verifiable size');
+  }
+  return { accessToken, expiresIn };
 }
 
 /**

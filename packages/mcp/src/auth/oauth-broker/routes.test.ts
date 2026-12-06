@@ -70,10 +70,7 @@ describe('oauth broker helpers', () => {
   });
 
   it('publishes AS metadata pointing at broker endpoints', () => {
-    const metadata = buildBrokerAuthorizationServerMetadata(
-      baseConfig(),
-      'https://mcp.example.com',
-    );
+    const metadata = buildBrokerAuthorizationServerMetadata(baseConfig());
     expect(metadata.issuer).toBe('https://mcp.example.com');
     expect(metadata.authorization_endpoint).toBe('https://mcp.example.com/oauth/authorize');
     expect(metadata.token_endpoint).toBe('https://mcp.example.com/oauth/token');
@@ -81,26 +78,15 @@ describe('oauth broker helpers', () => {
     expect(metadata.grant_types_supported).toEqual(['authorization_code']);
   });
 
-  it('moves token and DCR onto an extra invoke origin while issuer stays public', () => {
-    const metadata = buildBrokerAuthorizationServerMetadata(
-      baseConfig(),
-      'http://mcp.ilb.internal',
-    );
-    expect(metadata.issuer).toBe('https://mcp.example.com');
-    expect(metadata.authorization_endpoint).toBe('https://mcp.example.com/oauth/authorize');
-    expect(metadata.token_endpoint).toBe('http://mcp.ilb.internal/oauth/token');
-    expect(metadata.registration_endpoint).toBe('http://mcp.ilb.internal/oauth/register');
-  });
-
-  it('serves host-aware AS metadata when Host matches an extra invoke origin', async () => {
+  it('serves one canonical issuer when Host is an extra invoke origin (RFC 8414)', async () => {
     const broker = createOAuthBroker(
-      baseConfig({ invokeOrigins: [new URL('http://mcp.ilb.internal')] }),
+      baseConfig({ invokeOrigins: [new URL('https://mcp.ilb.internal')] }),
     );
     const res = mockRes();
     await broker.handle(
       mockReq('GET', '/.well-known/oauth-authorization-server', undefined, undefined, {
         host: 'mcp.ilb.internal',
-        'x-forwarded-proto': 'http',
+        'x-forwarded-proto': 'https',
       }),
       res,
       '/.well-known/oauth-authorization-server',
@@ -114,8 +100,8 @@ describe('oauth broker helpers', () => {
     };
     expect(body.issuer).toBe('https://mcp.example.com');
     expect(body.authorization_endpoint).toBe('https://mcp.example.com/oauth/authorize');
-    expect(body.token_endpoint).toBe('http://mcp.ilb.internal/oauth/token');
-    expect(body.registration_endpoint).toBe('http://mcp.ilb.internal/oauth/register');
+    expect(body.token_endpoint).toBe('https://mcp.example.com/oauth/token');
+    expect(body.registration_endpoint).toBe('https://mcp.example.com/oauth/register');
   });
 
   it('verifies S256 PKCE and rejects PLAIN', () => {
@@ -285,9 +271,13 @@ describe('oauth broker DCR + authorize binding', () => {
       broker,
       `/oauth/authorize?response_type=code&client_id=${encodeURIComponent(clientId)}&redirect_uri=${encodeURIComponent(redirectUri)}&code_challenge=${challenge}&code_challenge_method=S256`,
     );
+    // The redirect URI is proven, so the error goes back to the client (RFC 6749 §4.1.2.1).
     const missingRes = missingResFlow.res;
-    expect(missingRes.statusCode).toBe(400);
-    expect((missingRes.body as { error: string }).error).toBe('invalid_request');
+    expect(missingRes.statusCode).toBe(302);
+    const missing = new URL(String(missingRes.headers.Location));
+    expect(missing.origin + missing.pathname).toBe(redirectUri);
+    expect(missing.searchParams.get('error')).toBe('invalid_request');
+    expect(missing.searchParams.get('iss')).toBe('https://mcp.example.com');
 
     const wrongResFlow = await authorizeAndApprove(
       broker,
@@ -297,14 +287,16 @@ describe('oauth broker DCR + authorize binding', () => {
       ),
     );
     const wrongRes = wrongResFlow.res;
-    expect(wrongRes.statusCode).toBe(400);
-    expect((wrongRes.body as { error: string }).error).toBe('invalid_target');
+    expect(wrongRes.statusCode).toBe(302);
+    expect(new URL(String(wrongRes.headers.Location)).searchParams.get('error')).toBe(
+      'invalid_target',
+    );
   });
 
   it('accepts an extra invoke-origin profile resource at authorize', async () => {
-    const invokeResource = 'http://mcp.ilb.internal/semantic-layer/v1/mcp';
+    const invokeResource = 'https://mcp.ilb.internal/semantic-layer/v1/mcp';
     const broker = createOAuthBroker(
-      baseConfig({ invokeOrigins: [new URL('http://mcp.ilb.internal')] }),
+      baseConfig({ invokeOrigins: [new URL('https://mcp.ilb.internal')] }),
     );
     const redirectUri = 'http://127.0.0.1:8787/callback';
     const registerRes = mockRes();
@@ -341,9 +333,9 @@ describe('oauth broker DCR + authorize binding', () => {
   });
 
   it('accepts an extra invoke-origin resource that includes a default port', async () => {
-    const invokeResource = 'http://mcp.ilb.internal:80/semantic-layer/v1/mcp';
+    const invokeResource = 'https://mcp.ilb.internal:443/semantic-layer/v1/mcp';
     const broker = createOAuthBroker(
-      baseConfig({ invokeOrigins: [new URL('http://mcp.ilb.internal')] }),
+      baseConfig({ invokeOrigins: [new URL('https://mcp.ilb.internal')] }),
     );
     const redirectUri = 'http://127.0.0.1:8787/callback';
     const registerRes = mockRes();
@@ -363,9 +355,9 @@ describe('oauth broker DCR + authorize binding', () => {
   });
 
   it('mints a portless audience when authorize and token use a default-port invoke resource', async () => {
-    const portedResource = 'http://mcp.ilb.internal:80/semantic-layer/v1/mcp';
-    const canonicalResource = 'http://mcp.ilb.internal/semantic-layer/v1/mcp';
-    const config = baseConfig({ invokeOrigins: [new URL('http://mcp.ilb.internal')] });
+    const portedResource = 'https://mcp.ilb.internal:443/semantic-layer/v1/mcp';
+    const canonicalResource = 'https://mcp.ilb.internal/semantic-layer/v1/mcp';
+    const config = baseConfig({ invokeOrigins: [new URL('https://mcp.ilb.internal')] });
     const broker = createOAuthBroker(config);
     const redirectUri = 'http://127.0.0.1:8787/callback';
     const verifier = 'test-verifier-value-1234567890-abcdefghijklmnop';

@@ -29,12 +29,13 @@ export function buildOAuthProtectedResourceMetadata(
 ): OAuthProtectedResourceMetadata {
   const path = normalizeMcpPath(mcpPath);
 
-  // Broker mode: authorization_servers is the MCP host clients should use for AS
-  // discovery. On PUBLIC_URL that is the public origin. On an extra invoke origin
-  // it is that origin so private-network clients do not fetch public well-known.
+  // One canonical issuer (RFC 8414 §3.3, RFC 9207): every resource origin, including an
+  // extra invoke origin, names PUBLIC_URL as its authorization server (ADR-0040).
   return {
     resource: `${resourceOrigin}${path}`,
-    authorization_servers: [resourceOrigin],
+    authorization_servers: [
+      new URL(requirePublicUrl(config, OAUTH_PROTECTED_RESOURCE_CONTEXT)).origin,
+    ],
     bearer_methods_supported: ['header'],
     scopes_supported: config.scopesSupported,
   };

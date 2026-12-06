@@ -107,13 +107,13 @@ Register Lightdash redirect URI: `{PUBLIC_URL}/oauth/callback`. Clients connect 
 
 ### Extra invoke origins
 
-Optional private-network hostnames (internal LB, internal DNS) that should advertise their own PRM and token/DCR while Google authorize/callback stay on `PUBLIC_URL`. See [mcp-oauth.md](../../docs/operators/mcp-oauth.md#extra-invoke-origins-private-load-balancer--internal-dns) and [ADR-0027](../../docs/adr/0027-mcp-oauth-extra-invoke-origins.md).
+Optional private-network hostnames (internal LB, internal DNS) that advertise their own PRM `resource`. The authorization server (issuer, authorize, token, DCR) stays on `PUBLIC_URL`. Entries must be https, or http on loopback. See [mcp-oauth.md](../../docs/operators/mcp-oauth.md#extra-invoke-origins-private-load-balancer--internal-dns) and [ADR-0027](../../docs/adr/0027-mcp-oauth-extra-invoke-origins.md).
 
 ```bash
-export LIGHTDASH_TOOLS_MCP_INVOKE_ORIGINS="http://mcp.ilb.internal"
+export LIGHTDASH_TOOLS_MCP_INVOKE_ORIGINS="https://mcp.ilb.internal"
 ```
 
-On those Hosts, leave the client Resource URL empty. Do not point `@modelcontextprotocol/client` v2 at an HTTP extra origin — use public HTTPS.
+On those Hosts, leave the client Resource URL empty. Clients must reach `PUBLIC_URL` to sign in.
 
 ### Content-developer / content-governance signing
 

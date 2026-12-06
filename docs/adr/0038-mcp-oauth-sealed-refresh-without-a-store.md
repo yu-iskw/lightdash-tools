@@ -4,7 +4,7 @@ Date: 2026-12-02
 
 ## Status
 
-Accepted
+Superseded by [40. MCP OAuth broker consent policy and fail-closed refresh](0040-mcp-oauth-broker-consent-policy-and-fail-closed-refresh.md): sealed mode is removed (decision 9).
 
 Amended by [40. MCP OAuth broker consent policy and fail-closed refresh](0040-mcp-oauth-broker-consent-policy-and-fail-closed-refresh.md): sealed mode now also requires `LIGHTDASH_TOOLS_OAUTH_ALLOW_EXPERIMENTAL_SEALED=true` and a cap of at most 7 days, and only a request that provably never reached Lightdash is retryable (decision 3).
 

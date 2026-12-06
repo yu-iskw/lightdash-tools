@@ -440,7 +440,11 @@ describe('protocol-native request bodies', () => {
     'blob:https://evil.example/uuid',
     'http://evil.example/cb',
     'https://client.example/cb#frag',
-  ])('refuses to register the dangerous redirect URI %s (T09)', async (uri) => {
+    'mailto:attacker@example.com',
+    'tel:+15551234567',
+    'ftp://client.example/cb',
+    'myapp://cb',
+  ])('refuses to register the redirect URI %s (T09)', async (uri) => {
     const broker = createOAuthBroker(config());
     const res = await post(
       broker,
@@ -452,15 +456,43 @@ describe('protocol-native request bodies', () => {
     expect(res.body).toMatchObject({ error: 'invalid_redirect_uri' });
   });
 
-  it('ignores the client scope parameter, even a malformed one', async () => {
+  it('refuses a non-empty scope by redirecting invalid_scope with state and iss', async () => {
     const broker = createOAuthBroker(config());
     const clientId = await register(broker);
-    const page = await get(
+    const res = await get(broker, authorizeUrl(clientId, LOOPBACK, '&scope=mcp%3Aread'));
+    expect(res.statusCode).toBe(302);
+    const target = location(res);
+    expect(target.origin + target.pathname).toBe(LOOPBACK);
+    expect(target.searchParams.get('error')).toBe('invalid_scope');
+    expect(target.searchParams.get('state')).toBe('client-state');
+    expect(target.searchParams.get('iss')).toBe(TEST_ISSUER_ORIGIN);
+    expect(setCookies(res)).toEqual([]);
+
+    // An empty scope is the same as none.
+    const empty = await get(broker, authorizeUrl(clientId, LOOPBACK, '&scope='));
+    expect(empty.statusCode).toBe(200);
+  });
+
+  it('redirects unsupported_response_type only after the redirect URI is proven', async () => {
+    const broker = createOAuthBroker(config());
+    const clientId = await register(broker);
+    const token = await get(
       broker,
-      authorizeUrl(clientId, LOOPBACK, `&scope=${encodeURIComponent('mcp:write  "x')}`),
+      authorizeUrl(clientId).replace('response_type=code', 'response_type=token'),
     );
-    expect(page.statusCode).toBe(200);
-    expect(page.text).not.toContain('mcp:write');
+    expect(token.statusCode).toBe(302);
+    expect(location(token).searchParams.get('error')).toBe('unsupported_response_type');
+
+    // Unregistered redirect: never redirect (open redirect), answer locally.
+    const foreign = await get(
+      broker,
+      authorizeUrl(clientId, 'https://evil.example/cb').replace(
+        'response_type=code',
+        'response_type=token',
+      ),
+    );
+    expect(foreign.statusCode).toBe(400);
+    expect(foreign.headers.Location).toBeUndefined();
   });
 });
 
