@@ -78,10 +78,8 @@ describe('oauth broker helpers', () => {
     expect(metadata.grant_types_supported).toEqual(['authorization_code']);
   });
 
-  it('serves one canonical issuer when Host is an extra invoke origin (RFC 8414)', async () => {
-    const broker = createOAuthBroker(
-      baseConfig({ invokeOrigins: [new URL('https://mcp.ilb.internal')] }),
-    );
+  it('serves one canonical issuer whatever the request Host (RFC 8414)', async () => {
+    const broker = createOAuthBroker(baseConfig());
     const res = mockRes();
     await broker.handle(
       mockReq('GET', '/.well-known/oauth-authorization-server', undefined, undefined, {
@@ -293,11 +291,9 @@ describe('oauth broker DCR + authorize binding', () => {
     );
   });
 
-  it('accepts an extra invoke-origin profile resource at authorize', async () => {
-    const invokeResource = 'https://mcp.ilb.internal/semantic-layer/v1/mcp';
-    const broker = createOAuthBroker(
-      baseConfig({ invokeOrigins: [new URL('https://mcp.ilb.internal')] }),
-    );
+  it('rejects a profile resource on another host (no extra invoke origins)', async () => {
+    const otherResource = 'https://mcp.ilb.internal/semantic-layer/v1/mcp';
+    const broker = createOAuthBroker(baseConfig());
     const redirectUri = 'http://127.0.0.1:8787/callback';
     const registerRes = mockRes();
     await broker.handle(registerReq(redirectUri), registerRes, '/oauth/register');
@@ -308,12 +304,12 @@ describe('oauth broker DCR + authorize binding', () => {
       broker,
       authorizeUrl(clientId, redirectUri, challenge).replace(
         encodeURIComponent(RESOURCE),
-        encodeURIComponent(invokeResource),
+        encodeURIComponent(otherResource),
       ),
     );
-    const authorizeRes = authorizeResFlow.res;
-    expect(authorizeRes.statusCode).toBe(302);
-    expect(String(authorizeRes.headers.Location)).toContain('/api/v1/oauth/authorize');
+    const location = new URL(String(authorizeResFlow.res.headers.Location));
+    expect(location.origin + location.pathname).toBe(redirectUri);
+    expect(location.searchParams.get('error')).toBe('invalid_target');
   });
 
   it('accepts a public profile resource when PUBLIC_URL includes a default port', async () => {
@@ -332,32 +328,10 @@ describe('oauth broker DCR + authorize binding', () => {
     expect(authorizeRes.statusCode).toBe(302);
   });
 
-  it('accepts an extra invoke-origin resource that includes a default port', async () => {
-    const invokeResource = 'https://mcp.ilb.internal:443/semantic-layer/v1/mcp';
-    const broker = createOAuthBroker(
-      baseConfig({ invokeOrigins: [new URL('https://mcp.ilb.internal')] }),
-    );
-    const redirectUri = 'http://127.0.0.1:8787/callback';
-    const registerRes = mockRes();
-    await broker.handle(registerReq(redirectUri), registerRes, '/oauth/register');
-    const { client_id: clientId } = registerRes.body as { client_id: string };
-    const challenge = createHash('sha256').update('verifier').digest('base64url');
-
-    const authorizeResFlow = await authorizeAndApprove(
-      broker,
-      authorizeUrl(clientId, redirectUri, challenge).replace(
-        encodeURIComponent(RESOURCE),
-        encodeURIComponent(invokeResource),
-      ),
-    );
-    const authorizeRes = authorizeResFlow.res;
-    expect(authorizeRes.statusCode).toBe(302);
-  });
-
-  it('mints a portless audience when authorize and token use a default-port invoke resource', async () => {
-    const portedResource = 'https://mcp.ilb.internal:443/semantic-layer/v1/mcp';
-    const canonicalResource = 'https://mcp.ilb.internal/semantic-layer/v1/mcp';
-    const config = baseConfig({ invokeOrigins: [new URL('https://mcp.ilb.internal')] });
+  it('mints a portless audience when authorize and token use a default-port resource', async () => {
+    const portedResource = 'https://mcp.example.com:443/semantic-layer/v1/mcp';
+    const canonicalResource = 'https://mcp.example.com/semantic-layer/v1/mcp';
+    const config = baseConfig();
     const broker = createOAuthBroker(config);
     const redirectUri = 'http://127.0.0.1:8787/callback';
     const verifier = 'test-verifier-value-1234567890-abcdefghijklmnop';

@@ -1,4 +1,4 @@
-import { isLocalHttpOrigin, isLoopbackIpHost } from '../../config/normalize-url.js';
+import { isLocalHttpOrigin, isLoopbackHost } from '../../config/normalize-url.js';
 
 const MAX_REDIRECT_URI_LENGTH = 2048;
 
@@ -45,23 +45,18 @@ export function isAllowedClientRedirectUri(redirectUri: string): boolean {
   return COMPAT_PRIVATE_SCHEMES.has(scheme) || isReverseDomainScheme(scheme);
 }
 
-/** Loopback IP literal redirect (RFC 8252 §7.3). `localhost` is deliberately excluded. */
-function isLoopbackIpRedirect(url: URL): boolean {
-  return url.protocol === 'http:' && isLoopbackIpHost(url.hostname);
+function isLoopbackRedirect(url: URL): boolean {
+  return url.protocol === 'http:' && isLoopbackHost(url.hostname);
 }
 
 /**
- * Exact redirect match, except that for a loopback IP literal registered by an operator
- * the port may differ (RFC 8252 §7.3: native apps pick an ephemeral port). Scheme, host,
- * path and query must still match exactly, and the actual URI is what gets recorded.
+ * Exact redirect match, except that a loopback redirect (`127.0.0.1`, `[::1]` or
+ * `localhost`) may use any port (RFC 8252 §7.3: native apps bind an ephemeral port, and
+ * may reuse a registration after restarting). Scheme, host, path and query must still
+ * match exactly, and the actual URI is what gets recorded.
  */
-export function redirectUriMatches(
-  registered: string,
-  actual: string,
-  options: { allowLoopbackPortVariation: boolean },
-): boolean {
+export function redirectUriMatches(registered: string, actual: string): boolean {
   if (registered === actual) return true;
-  if (!options.allowLoopbackPortVariation) return false;
   let a: URL;
   let b: URL;
   try {
@@ -70,7 +65,7 @@ export function redirectUriMatches(
   } catch {
     return false;
   }
-  if (!isLoopbackIpRedirect(a) || !isLoopbackIpRedirect(b)) return false;
+  if (!isLoopbackRedirect(a) || !isLoopbackRedirect(b)) return false;
   return (
     a.hostname === b.hostname &&
     a.pathname === b.pathname &&

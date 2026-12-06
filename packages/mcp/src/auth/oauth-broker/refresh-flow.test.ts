@@ -20,6 +20,9 @@ import {
 } from './test-broker-flow.js';
 
 import type { McpHttpConfig, OAuthRefreshConfig } from '../../config/load-mcp-config.js';
+import type { OAuthClientPolicy } from '../../config/oauth-client-policy.js';
+
+const allowAll = (): boolean => true;
 
 const RESOURCE = 'https://mcp.example.com/semantic-layer/v1/mcp';
 
@@ -40,13 +43,14 @@ function refreshConfig(maxSessionSeconds = 86_400): OAuthRefreshConfig {
   };
 }
 
-function config(): McpHttpConfig {
+function config(policy?: OAuthClientPolicy): McpHttpConfig {
   return makeTestMcpHttpConfig({
     oauthClientId: 'ld-client',
     oauthClientSecret: new SecretString('ld-secret'),
     oauthRefresh: refreshConfig(),
     requiredScopes: [],
     scopesSupported: [],
+    ...(policy ? { oauthClientPolicy: policy } : {}),
   });
 }
 
@@ -76,7 +80,10 @@ async function redeemCode(
   return res;
 }
 
-async function issueBrokerTokens(upstream: { access: string; refresh: string }): Promise<{
+async function issueBrokerTokens(
+  upstream: { access: string; refresh: string },
+  options: { policy?: OAuthClientPolicy; managedClientId?: string } = {},
+): Promise<{
   config: McpHttpConfig;
   store: InMemoryRefreshStore;
   accessToken: string;
@@ -86,16 +93,19 @@ async function issueBrokerTokens(upstream: { access: string; refresh: string }):
   verifier: string;
   broker: ReturnType<typeof createOAuthBroker>;
 }> {
-  const httpConfig = config();
+  const httpConfig = config(options.policy);
   const store = new InMemoryRefreshStore();
   const broker = createOAuthBroker(httpConfig, undefined, store);
   const redirectUri = 'http://127.0.0.1:8787/callback';
   const verifier = 'test-verifier-value-1234567890-abcdefghijklmnop';
   const challenge = createHash('sha256').update(verifier).digest('base64url');
 
-  const registerRes = mockRes();
-  await broker.handle(registerReq(redirectUri), registerRes, '/oauth/register');
-  const clientId = (registerRes.body as { client_id: string }).client_id;
+  let clientId = options.managedClientId;
+  if (clientId === undefined) {
+    const registerRes = mockRes();
+    await broker.handle(registerReq(redirectUri), registerRes, '/oauth/register');
+    clientId = (registerRes.body as { client_id: string }).client_id;
+  }
 
   const authorized = await authorizeAndApprove(
     broker,
@@ -236,6 +246,7 @@ describe('oauth refresh flow', () => {
     );
 
     const refusedRes = await handleRefreshTokenGrant({
+      clientAdmitted: allowAll,
       config: issued.config,
       refreshStore: issued.store,
       refreshToken: issued.refreshToken,
@@ -251,6 +262,7 @@ describe('oauth refresh flow', () => {
     await issued.store.release(digest);
 
     const expired = await handleRefreshTokenGrant({
+      clientAdmitted: allowAll,
       config: { ...issued.config, oauthRefresh: refreshConfig(60) },
       refreshStore: issued.store,
       refreshToken: issued.refreshToken,
@@ -273,6 +285,7 @@ describe('oauth refresh flow', () => {
     vi.stubGlobal('fetch', fetchMock);
 
     const first = await handleRefreshTokenGrant({
+      clientAdmitted: allowAll,
       config: issued.config,
       refreshStore: issued.store,
       refreshToken: issued.refreshToken,
@@ -284,6 +297,7 @@ describe('oauth refresh flow', () => {
 
     // No second exchange with a refresh token Lightdash may already have rotated.
     const retry = await handleRefreshTokenGrant({
+      clientAdmitted: allowAll,
       config: issued.config,
       refreshStore: issued.store,
       refreshToken: issued.refreshToken,
@@ -315,6 +329,7 @@ describe('oauth refresh flow', () => {
       ),
     );
     const refreshed = await handleRefreshTokenGrant({
+      clientAdmitted: allowAll,
       config: issued.config,
       refreshStore: issued.store,
       refreshToken: issued.refreshToken,
@@ -339,6 +354,7 @@ describe('oauth refresh flow', () => {
     );
 
     const first = await handleRefreshTokenGrant({
+      clientAdmitted: allowAll,
       config: issued.config,
       refreshStore: issued.store,
       refreshToken: issued.refreshToken,
@@ -348,6 +364,7 @@ describe('oauth refresh flow', () => {
     expect(first.status).toBe(400);
 
     const retry = await handleRefreshTokenGrant({
+      clientAdmitted: allowAll,
       config: issued.config,
       refreshStore: issued.store,
       refreshToken: issued.refreshToken,
@@ -373,6 +390,7 @@ describe('oauth refresh flow', () => {
       vi.stubGlobal('fetch', fetchMock);
 
       const wrong = await handleRefreshTokenGrant({
+        clientAdmitted: allowAll,
         config: issued.config,
         refreshStore: issued.store,
         refreshToken: issued.refreshToken,
@@ -386,6 +404,7 @@ describe('oauth refresh flow', () => {
 
       // The handle was consumed and its family revoked: the rightful client cannot use it.
       const owner = await handleRefreshTokenGrant({
+        clientAdmitted: allowAll,
         config: issued.config,
         refreshStore: issued.store,
         refreshToken: issued.refreshToken,
@@ -463,6 +482,7 @@ describe('oauth refresh flow', () => {
     );
 
     const failed = await handleRefreshTokenGrant({
+      clientAdmitted: allowAll,
       config: issued.config,
       refreshStore: issued.store,
       refreshToken: issued.refreshToken,
@@ -489,6 +509,7 @@ describe('oauth refresh flow', () => {
     });
 
     const forged = await handleRefreshTokenGrant({
+      clientAdmitted: allowAll,
       config: issued.config,
       refreshStore: issued.store,
       refreshToken: `ldmcpr1.${attackerHandle}`,
@@ -517,12 +538,14 @@ describe('oauth refresh flow', () => {
         handleDigest: digest,
         familyId: stored.record.familyId,
         clientId: stored.record.clientId,
+        clientKind: stored.record.clientKind,
         resource: stored.record.resource,
         firstIssuedAtMs: stored.record.firstIssuedAtMs,
       }),
     });
 
     const extended = await handleRefreshTokenGrant({
+      clientAdmitted: allowAll,
       config: issued.config,
       refreshStore: issued.store,
       refreshToken: issued.refreshToken,
@@ -532,5 +555,94 @@ describe('oauth refresh flow', () => {
     });
     expect(extended.status).toBe(400);
     expect(extended.body.error_description).toBe('Invalid refresh token');
+  });
+});
+
+describe('refresh follows the current client policy', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  });
+
+  const managed = {
+    clientId: 'claude-code',
+    clientName: 'Claude Code',
+    redirectUris: [REDIRECT_URI],
+  };
+
+  async function refreshWith(
+    policy: OAuthClientPolicy,
+    issued: Awaited<ReturnType<typeof issueBrokerTokens>>,
+  ) {
+    const broker = createOAuthBroker(config(policy), undefined, issued.store);
+    const res = mockRes();
+    await broker.handle(
+      mockReq(
+        'POST',
+        '/oauth/token',
+        new URLSearchParams({
+          grant_type: 'refresh_token',
+          refresh_token: issued.refreshToken,
+          client_id: issued.clientId,
+          resource: RESOURCE,
+        }).toString(),
+      ),
+      res,
+      '/oauth/token',
+    );
+    return res;
+  }
+
+  it('stops a removed managed client from renewing even with dynamic registration on', async () => {
+    const issued = await issueBrokerTokens(
+      { access: 'ld-access', refresh: 'ld-refresh-1' },
+      {
+        policy: { dynamicRegistration: true, managedClients: [managed] },
+        managedClientId: 'claude-code',
+      },
+    );
+    const fetchMock = vi.fn();
+    vi.stubGlobal('fetch', fetchMock);
+
+    const res = await refreshWith({ dynamicRegistration: true, managedClients: [] }, issued);
+    expect(res.statusCode).toBe(400);
+    expect(res.body).toMatchObject({ error: 'invalid_grant' });
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('stops a dynamic client from renewing once dynamic registration is off', async () => {
+    const issued = await issueBrokerTokens({ access: 'ld-access', refresh: 'ld-refresh-1' });
+    const fetchMock = vi.fn();
+    vi.stubGlobal('fetch', fetchMock);
+
+    const res = await refreshWith(
+      { dynamicRegistration: false, managedClients: [managed] },
+      issued,
+    );
+    expect(res.statusCode).toBe(400);
+    expect(res.body).toMatchObject({ error: 'invalid_grant' });
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('keeps renewing a managed client that is still configured', async () => {
+    const policy = { dynamicRegistration: false, managedClients: [managed] };
+    const issued = await issueBrokerTokens(
+      { access: 'ld-access', refresh: 'ld-refresh-1' },
+      { policy, managedClientId: 'claude-code' },
+    );
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValue(
+        upstreamResponse({
+          access_token: 'ld-access-2',
+          refresh_token: 'ld-refresh-2',
+          expires_in: 1800,
+          token_type: 'Bearer',
+        }),
+      ),
+    );
+
+    const res = await refreshWith(policy, issued);
+    expect(res.statusCode).toBe(200);
   });
 });

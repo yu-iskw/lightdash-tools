@@ -260,6 +260,32 @@ describe('broker consent (default policy: open DCR, consent required)', () => {
     expect(String(other.headers.Location)).not.toContain('leak');
   });
 
+  it('requires an explicit code_challenge_method=S256 (RFC 7636 §4.3)', async () => {
+    const broker = createOAuthBroker(config());
+    const clientId = await register(broker);
+    const res = await get(
+      broker,
+      authorizeUrl(clientId).replace('&code_challenge_method=S256', ''),
+    );
+    expect(res.statusCode).toBe(302);
+    expect(location(res).searchParams.get('error')).toBe('invalid_request');
+    expect(location(res).searchParams.get('state')).toBe('client-state');
+  });
+
+  it('lets a dynamic client reuse its registration on a new loopback port (RFC 8252 §7.3)', async () => {
+    const broker = createOAuthBroker(config());
+    const clientId = await register(broker, 'http://localhost:8787/callback');
+    for (const uri of ['http://localhost:53111/callback', 'http://localhost/callback']) {
+      const page = await get(broker, authorizeUrl(clientId, uri));
+      expect(page.statusCode).toBe(200);
+      expect(page.text).toContain(uri);
+    }
+    for (const uri of ['http://localhost:53111/other', 'http://127.0.0.1:8787/callback']) {
+      const res = await get(broker, authorizeUrl(clientId, uri));
+      expect(res.statusCode).toBe(400);
+    }
+  });
+
   it('rejects duplicated authorize parameters before showing a page', async () => {
     const broker = createOAuthBroker(config());
     const clientId = await register(broker);
@@ -289,12 +315,30 @@ describe('managed clients only (dynamic registration off)', () => {
     vi.restoreAllMocks();
   });
 
-  it('still shows consent, with the operator-verified name', async () => {
+  it('still shows consent, naming the registration without claiming the app is verified', async () => {
     const broker = createOAuthBroker(config(MANAGED_ONLY));
     const page = await get(broker, authorizeUrl('claude-code'));
     expect(page.statusCode).toBe(200);
     expect(page.text).toContain('<strong>Claude Code</strong>');
-    expect(page.text).toContain('registered by your administrator');
+    expect(page.text).toContain('administrator-registered client');
+    expect(page.text).not.toContain('verified by');
+    // Loopback redirect: any local process could claim it, so the page warns.
+    expect(page.text).toContain('cannot verify which local application');
+  });
+
+  it('omits the local-application warning for an https redirect', async () => {
+    const httpsRedirect = 'https://client.example/callback';
+    const broker = createOAuthBroker(
+      config({
+        dynamicRegistration: false,
+        managedClients: [
+          { clientId: 'web-client', clientName: 'Web Client', redirectUris: [httpsRedirect] },
+        ],
+      }),
+    );
+    const page = await get(broker, authorizeUrl('web-client', httpsRedirect));
+    expect(page.statusCode).toBe(200);
+    expect(page.text).not.toContain('cannot verify which local application');
   });
 
   it('accepts loopback port variation but not a different path or host', async () => {
@@ -502,7 +546,7 @@ describe('consent helpers', () => {
       {
         consentId: '"><script>x</script>',
         formAction: 'https://mcp.example.com/oauth/authorize',
-        client: { clientId: 'c', verifiedName: '<img src=x onerror=alert(1)>' },
+        client: { clientId: 'c', registeredName: '<img src=x onerror=alert(1)>' },
         redirectUri: 'myapp://cb?a=<b>&c="d"',
         lightdashUrl: 'https://app.lightdash.cloud',
         resource: RESOURCE,

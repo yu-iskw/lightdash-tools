@@ -118,7 +118,7 @@ export function escapeHtml(value: string): string {
 export interface ConsentPageInput {
   consentId: string;
   formAction: string;
-  client: { clientId: string; verifiedName?: string };
+  client: { clientId: string; registeredName?: string };
   redirectUri: string;
   lightdashUrl: string;
   resource: string;
@@ -137,6 +137,14 @@ function describeSession(maxSessionSeconds: number | undefined): string {
   return `The application can stay signed in by refreshing access for up to ${span}.`;
 }
 
+function isHttpsRedirect(redirectUri: string): boolean {
+  try {
+    return new URL(redirectUri).protocol === 'https:';
+  } catch {
+    return false;
+  }
+}
+
 function redirectDestination(redirectUri: string): string {
   try {
     const url = new URL(redirectUri);
@@ -148,10 +156,15 @@ function redirectDestination(redirectUri: string): string {
 
 /** Renders the consent page. All dynamic values are escaped. */
 export function renderConsentPage(input: ConsentPageInput, nonce: string): string {
-  const name = input.client.verifiedName;
+  const name = input.client.registeredName;
   const clientLine = name
-    ? `<strong>${escapeHtml(name)}</strong> <span class="tag ok">registered by your administrator</span>`
+    ? `<strong>${escapeHtml(name)}</strong> <span class="tag">administrator-registered client</span>`
     : '<strong>An unverified application</strong> <span class="tag warn">self-registered; its name cannot be verified</span>';
+  // A public client id is not a secret. Only an https redirect ties the response to a
+  // named origin; any local process can claim a loopback port or a custom scheme.
+  const localWarning = isHttpsRedirect(input.redirectUri)
+    ? ''
+    : '<p class="local">This response goes to an application on your device. The server cannot verify which local application that is. Approve only if you started this connection just now.</p>';
   return `<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -163,7 +176,8 @@ export function renderConsentPage(input: ConsentPageInput, nonce: string): strin
 body{font-family:system-ui,sans-serif;max-width:36rem;margin:3rem auto;padding:0 1rem;color:#1f2328;line-height:1.5}
 h1{font-size:1.4rem}dl{margin:1.5rem 0}dt{font-weight:600;margin-top:.75rem}dd{margin:0;word-break:break-all}
 code{background:#f3f4f6;padding:.1rem .3rem;border-radius:4px}
-.tag{font-size:.8rem;padding:.1rem .4rem;border-radius:4px}.ok{background:#dcfce7}.warn{background:#fef3c7}
+.tag{font-size:.8rem;padding:.1rem .4rem;border-radius:4px;background:#f3f4f6}.warn{background:#fef3c7}
+.local{background:#fef3c7;padding:.5rem .75rem;border-radius:6px}
 .actions{display:flex;gap:.75rem;margin-top:2rem}button{font-size:1rem;padding:.5rem 1.25rem;border-radius:6px;border:1px solid #d0d7de;cursor:pointer}
 button[value=approve]{background:#1f6feb;color:#fff;border-color:#1f6feb}
 .note{color:#59636e;font-size:.9rem}
@@ -172,6 +186,7 @@ button[value=approve]{background:#1f6feb;color:#fff;border-color:#1f6feb}
 <body>
 <h1>Allow access to Lightdash?</h1>
 <p>${clientLine} wants to use your Lightdash account through this MCP server.</p>
+${localWarning}
 <dl>
 <dt>Access will be sent to</dt>
 <dd><code>${escapeHtml(input.redirectUri)}</code> (${escapeHtml(redirectDestination(input.redirectUri))})</dd>

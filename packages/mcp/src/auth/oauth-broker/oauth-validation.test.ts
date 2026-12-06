@@ -31,22 +31,18 @@ describe('client redirect URIs', () => {
     expect(isAllowedClientRedirectUri(uri)).toBe(allowed);
   });
 
-  it('lets only operator loopback IP registrations vary the port', () => {
-    const vary = { allowLoopbackPortVariation: true };
-    expect(redirectUriMatches('http://127.0.0.1:1/cb', 'http://127.0.0.1:2/cb', vary)).toBe(true);
-    expect(redirectUriMatches('http://[::1]:1/cb', 'http://[::1]:2/cb', vary)).toBe(true);
-    expect(redirectUriMatches('http://127.0.0.1:1/cb', 'http://127.0.0.1:2/other', vary)).toBe(
+  it('lets a loopback redirect vary only its port (RFC 8252 §7.3)', () => {
+    expect(redirectUriMatches('http://127.0.0.1:1/cb', 'http://127.0.0.1:2/cb')).toBe(true);
+    expect(redirectUriMatches('http://[::1]:1/cb', 'http://[::1]:2/cb')).toBe(true);
+    expect(redirectUriMatches('http://localhost:1/cb', 'http://localhost:2/cb')).toBe(true);
+    expect(redirectUriMatches('http://localhost:1/cb', 'http://localhost/cb')).toBe(true);
+    expect(redirectUriMatches('http://127.0.0.1:1/cb', 'http://127.0.0.1:2/other')).toBe(false);
+    expect(redirectUriMatches('http://127.0.0.1:1/cb', 'http://127.0.0.1:2/cb?x=1')).toBe(false);
+    expect(redirectUriMatches('http://127.0.0.1:1/cb', 'http://localhost:1/cb')).toBe(false);
+    expect(redirectUriMatches('http://localhost:1/cb', 'https://localhost:1/cb')).toBe(false);
+    expect(redirectUriMatches('https://client.example/cb', 'https://client.example:8443/cb')).toBe(
       false,
     );
-    expect(redirectUriMatches('http://127.0.0.1:1/cb', 'http://127.0.0.1:2/cb?x=1', vary)).toBe(
-      false,
-    );
-    expect(redirectUriMatches('http://localhost:1/cb', 'http://localhost:2/cb', vary)).toBe(false);
-    expect(
-      redirectUriMatches('http://127.0.0.1:1/cb', 'http://127.0.0.1:2/cb', {
-        allowLoopbackPortVariation: false,
-      }),
-    ).toBe(false);
   });
 });
 

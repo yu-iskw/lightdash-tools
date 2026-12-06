@@ -4,9 +4,7 @@ Date: 2026-08-20
 
 ## Status
 
-Accepted
-
-Amended by [40. MCP OAuth broker consent policy and fail-closed refresh](0040-mcp-oauth-broker-consent-policy-and-fail-closed-refresh.md): `authorization_servers` and the OAuth endpoints no longer follow the request host (one canonical issuer, decision 10), and extra origins must be https or loopback http.
+Superseded by [40. MCP OAuth broker consent policy and fail-closed refresh](0040-mcp-oauth-broker-consent-policy-and-fail-closed-refresh.md): extra invoke origins are removed; one origin serves the issuer and the MCP resources (decision 10).
 
 Amends [7. MCP HTTP transport, OAuth broker, SDK v2](0007-mcp-http-transport-auth-modes-sdk-v2.md)
 

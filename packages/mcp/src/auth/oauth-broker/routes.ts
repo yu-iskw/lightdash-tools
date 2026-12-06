@@ -9,6 +9,7 @@ import {
 import { oauthClientPolicyOf } from '../../config/oauth-client-policy.js';
 import { requirePublicUrl } from '../../config/public-url.js';
 import { sendJson } from '../../transports/http-response.js';
+import { protectedResourceUri } from '../resource-server/oauth-protected-resource.js';
 
 import { brokerGrantTypes, buildBrokerAuthorizationServerMetadata } from './as-metadata.js';
 import {
@@ -21,7 +22,6 @@ import {
   sendHtml,
   setFlowCookie,
 } from './consent.js';
-import { allowedResourceOrigins } from './invoke-origins.js';
 import {
   buildLightdashAuthorizeUrl,
   exchangeLightdashAuthorizationCode,
@@ -53,7 +53,7 @@ import type {
   OAuthBrokerStore,
   PendingAuthorization,
 } from './pending-store.js';
-import type { RefreshStore } from './refresh-store.js';
+import type { OAuthClientKind, RefreshStore } from './refresh-store.js';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 
 const INVALID_REQUEST = 'invalid_request';
@@ -92,10 +92,9 @@ interface BrokerContext {
 interface ResolvedClient {
   clientId: string;
   kind: 'dynamic' | 'managed';
-  /** Operator-verified label; dynamic clients have none (self-declared names are untrusted). */
-  verifiedName?: string;
+  /** Operator-configured label. It names a registration, not an authenticated app. */
+  registeredName?: string;
   redirectUris: readonly string[];
-  allowLoopbackPortVariation: boolean;
 }
 
 function cookieHeader(cookies: string[]): Record<string, string[]> {
@@ -144,12 +143,8 @@ function allowedMcpResource(config: McpHttpConfig, resource: string): string | u
     return undefined;
   }
   const profilePaths = listEnabledProfilePaths(config.enabledProfiles);
-  const origins = allowedResourceOrigins(
-    requirePublicUrl(config, 'OAuth resource validation'),
-    config.invokeOrigins,
-  );
-  const allowed = origins.some((origin) =>
-    profilePaths.some((profilePath) => canonical === `${origin}${profilePath}`),
+  const allowed = profilePaths.some(
+    (profilePath) => canonical === protectedResourceUri(config, profilePath),
   );
   return allowed ? canonical : undefined;
 }
@@ -162,8 +157,15 @@ function findManagedClient(
 }
 
 /** Whether policy admits this client id at all: managed, or dynamic while DCR is on. */
-function clientAdmittedByPolicy(policy: OAuthClientPolicy, clientId: string): boolean {
-  return policy.dynamicRegistration || findManagedClient(policy, clientId) !== undefined;
+/** Whether a client admitted as `kind` may still be used under the current policy. */
+function clientKindAdmitted(
+  policy: OAuthClientPolicy,
+  kind: OAuthClientKind,
+  clientId: string,
+): boolean {
+  return kind === 'managed'
+    ? findManagedClient(policy, clientId) !== undefined
+    : policy.dynamicRegistration;
 }
 
 /**
@@ -179,29 +181,23 @@ async function resolveClient(
     return {
       clientId,
       kind: 'managed',
-      verifiedName: managed.clientName,
+      registeredName: managed.clientName,
       redirectUris: managed.redirectUris,
-      allowLoopbackPortVariation: true,
     };
   }
-  if (!clientAdmittedByPolicy(ctx.policy, clientId)) return undefined;
+  if (!ctx.policy.dynamicRegistration) return undefined;
   const registered = await ctx.store.getClient(clientId);
   if (!registered) return undefined;
   return {
     clientId,
     kind: 'dynamic',
     redirectUris: [...registered.redirectUris],
-    allowLoopbackPortVariation: false,
   };
 }
 
 function clientAllowsRedirect(client: ResolvedClient, redirectUri: string): boolean {
   if (!isAllowedClientRedirectUri(redirectUri)) return false;
-  return client.redirectUris.some((registered) =>
-    redirectUriMatches(registered, redirectUri, {
-      allowLoopbackPortVariation: client.allowLoopbackPortVariation,
-    }),
-  );
+  return client.redirectUris.some((registered) => redirectUriMatches(registered, redirectUri));
 }
 
 /** A 400 OAuth error before any state is touched. */
@@ -283,7 +279,8 @@ function parseFlowParams(
   query: URLSearchParams,
 ): ParamFail | { ok: true; codeChallenge: string; resource: string } {
   const codeChallenge = query.get('code_challenge') ?? '';
-  const method = query.get('code_challenge_method') ?? 'S256';
+  // RFC 7636 §4.3: an omitted method means `plain`, which is refused.
+  const method = query.get('code_challenge_method');
   if (method !== 'S256' || !S256_CHALLENGE_RE.test(codeChallenge)) {
     return oauthError(
       INVALID_REQUEST,
@@ -383,7 +380,10 @@ async function handleAuthorizeGet(
         {
           consentId: consent.consentId,
           formAction: `${ctx.issuer}${OAUTH_AUTHORIZE_PATH}`,
-          client: { clientId: parsed.client.clientId, verifiedName: parsed.client.verifiedName },
+          client: {
+            clientId: parsed.client.clientId,
+            registeredName: parsed.client.registeredName,
+          },
           redirectUri: consent.redirectUri,
           lightdashUrl: ctx.config.lightdashUrl,
           resource: consent.resource,
@@ -672,7 +672,13 @@ async function sendAuthorizationCodeToken(
     : upstreamEndMs;
   const attached =
     config.oauthRefresh && refreshStore
-      ? await attachRefreshToken({ config, refreshStore, issued, nowMs })
+      ? await attachRefreshToken({
+          config,
+          refreshStore,
+          issued,
+          clientKind: findManagedClient(ctx.policy, issued.clientId) ? 'managed' : 'dynamic',
+          nowMs,
+        })
       : { ok: true as const };
   if (!attached.ok) {
     // The code stays consumed.
@@ -743,10 +749,6 @@ async function parseRefreshRequest(
   if (!target.ok) return target;
   const scope = refuseScope(params);
   if (scope) return scope;
-  // A removed managed client, or any dynamic client once registration is disabled, can no
-  // longer renew. Dynamic registration expiry is not enforced here yet: registrations live
-  // 24h while refresh sessions are longer (aligned in the grant v2 work, RFC §9.1).
-  if (!clientAdmittedByPolicy(ctx.policy, clientId)) return invalidClient();
   return { refreshToken, clientId, resource: target.resource };
 }
 
@@ -768,7 +770,12 @@ async function handleRefreshGrant(
     return;
   }
 
-  const result = await handleRefreshTokenGrant({ config, refreshStore, ...request });
+  const result = await handleRefreshTokenGrant({
+    config,
+    refreshStore,
+    ...request,
+    clientAdmitted: (kind, clientId) => clientKindAdmitted(ctx.policy, kind, clientId),
+  });
   sendJson(res, result.status, result.body);
 }
 

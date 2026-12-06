@@ -10,7 +10,12 @@ import { ignoreRefreshStoreError, RefreshStoreError, sessionEndMs } from './refr
 import type { McpHttpConfig, OAuthRefreshPolicy } from '../../config/load-mcp-config.js';
 import type { IssuedAuthorizationCode } from './pending-store.js';
 import type { RefreshCipherContext } from './refresh-crypto.js';
-import type { ConsumeResult, RefreshStore, RefreshStoreRecord } from './refresh-store.js';
+import type {
+  ConsumeResult,
+  OAuthClientKind,
+  RefreshStore,
+  RefreshStoreRecord,
+} from './refresh-store.js';
 
 const REFRESH_PREFIX = 'ldmcpr1';
 const INVALID_REFRESH_TOKEN = 'Invalid refresh token';
@@ -63,6 +68,7 @@ export async function attachRefreshToken(input: {
   config: McpHttpConfig;
   refreshStore: RefreshStore;
   issued: IssuedAuthorizationCode;
+  clientKind: OAuthClientKind;
   nowMs: number;
 }): Promise<AttachRefreshResult> {
   const refresh = input.config.oauthRefresh;
@@ -78,7 +84,7 @@ export async function attachRefreshToken(input: {
   try {
     await input.refreshStore.put(
       minted.digest,
-      newRecord(input.issued, refresh, upstream, {
+      newRecord({ ...input.issued, clientKind: input.clientKind }, refresh, upstream, {
         handleDigest: minted.digest,
         familyId: randomUUID(),
         firstIssuedAtMs: input.nowMs,
@@ -95,6 +101,8 @@ export async function attachRefreshToken(input: {
 interface RefreshGrantMatcher {
   resource: string;
   clientId: string;
+  /** Current client policy: a removed managed client, or DCR turned off, stops renewal. */
+  clientAdmitted: (kind: OAuthClientKind, clientId: string) => boolean;
 }
 
 const NOT_ROTATED = 'Upstream refresh did not rotate the refresh token';
@@ -119,6 +127,7 @@ export async function handleRefreshTokenGrant(input: {
   refreshToken: string;
   resource: string;
   clientId: string;
+  clientAdmitted: RefreshGrantMatcher['clientAdmitted'];
   nowMs?: number;
 }): Promise<TokenEndpointResult> {
   const refresh = input.config.oauthRefresh;
@@ -147,11 +156,12 @@ export async function handleRefreshTokenGrant(input: {
  * caller does not already hold (the token).
  */
 function mismatchReason(
-  record: { clientId: string; resource: string },
+  record: RefreshStoreRecord,
   match: RefreshGrantMatcher,
 ): string | undefined {
   if (record.clientId !== match.clientId) return 'client_id mismatch';
   if (record.resource !== match.resource) return 'resource mismatch';
+  if (!match.clientAdmitted(record.clientKind, record.clientId)) return 'client no longer allowed';
   return undefined;
 }
 
@@ -374,6 +384,7 @@ async function storeRotatedHandle(
       newRecord(
         {
           clientId: input.record.clientId,
+          clientKind: input.record.clientKind,
           resource: input.record.resource,
         },
         input.refresh,
@@ -396,7 +407,7 @@ async function storeRotatedHandle(
 }
 
 function newRecord(
-  issued: { clientId: string; resource: string },
+  issued: { clientId: string; clientKind: OAuthClientKind; resource: string },
   refresh: OAuthRefreshPolicy,
   upstreamRefreshToken: string,
   stored: { handleDigest: string; familyId: string; firstIssuedAtMs: number },
@@ -405,6 +416,7 @@ function newRecord(
     familyId: stored.familyId,
     firstIssuedAtMs: stored.firstIssuedAtMs,
     clientId: issued.clientId,
+    clientKind: issued.clientKind,
     resource: issued.resource,
     encryptedRefreshToken: encryptRefreshToken(
       decodeStoreKey(refresh.key.expose()),
@@ -412,6 +424,7 @@ function newRecord(
       cipherContext(stored.handleDigest, {
         familyId: stored.familyId,
         clientId: issued.clientId,
+        clientKind: issued.clientKind,
         resource: issued.resource,
         firstIssuedAtMs: stored.firstIssuedAtMs,
       }),

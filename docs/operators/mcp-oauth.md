@@ -1,6 +1,6 @@
 # OAuth-backed Streamable HTTP MCP
 
-Operator guide for hosted `@lightdash-tools/mcp` with a **server-held Lightdash OAuth application** (confidential client + dual-leg broker). Architecture: [ADR-0007](../adr/0007-mcp-http-transport-auth-modes-sdk-v2.md) as amended by [ADR-0026](../adr/0026-mcp-oauth-dual-leg-token-boundary.md), [ADR-0027](../adr/0027-mcp-oauth-extra-invoke-origins.md), [ADR-0037](../adr/0037-mcp-oauth-optional-refresh-with-pluggable-store.md), and [ADR-0040](../adr/0040-mcp-oauth-broker-consent-policy-and-fail-closed-refresh.md). Protocol: [MCP Authorization 2026-07-28](https://modelcontextprotocol.io/specification/2026-07-28/basic/authorization). Threat model: [mcp-oauth-threat-model.md](mcp-oauth-threat-model.md).
+Operator guide for hosted `@lightdash-tools/mcp` with a **server-held Lightdash OAuth application** (confidential client + dual-leg broker). Architecture: [ADR-0007](../adr/0007-mcp-http-transport-auth-modes-sdk-v2.md) as amended by [ADR-0026](../adr/0026-mcp-oauth-dual-leg-token-boundary.md), [ADR-0037](../adr/0037-mcp-oauth-optional-refresh-with-pluggable-store.md), and [ADR-0040](../adr/0040-mcp-oauth-broker-consent-policy-and-fail-closed-refresh.md). Protocol: [MCP Authorization 2026-07-28](https://modelcontextprotocol.io/specification/2026-07-28/basic/authorization). Threat model: [mcp-oauth-threat-model.md](mcp-oauth-threat-model.md).
 
 ## Mental model
 
@@ -95,13 +95,19 @@ export LIGHTDASH_TOOLS_OAUTH_MANAGED_CLIENTS_FILE="/etc/lightdash-mcp/clients.js
 export LIGHTDASH_TOOLS_OAUTH_DYNAMIC_REGISTRATION="false"
 ```
 
-For a managed `http://127.0.0.1` or `http://[::1]` redirect the port may vary (RFC 8252 §7.3); scheme, host, path and query must match. `localhost` must match exactly. Managed clients still see the page, with the operator-verified name. Dynamic clients are labelled unverified, and their self-declared names are not shown.
+For a loopback redirect (`http://127.0.0.1`, `http://[::1]` or `http://localhost`) the port may vary, for managed and dynamic clients alike (RFC 8252 §7.3), so a native client can reuse its registration after restarting on a new port. Scheme, host, path and query must match.
+
+Managed clients still see the page, labelled with the configured name as an administrator-registered client. A managed entry restricts which client id and redirect URIs may be used; it does **not** authenticate the application. A public client id is not a secret, and any local process can claim a loopback port or a custom scheme, so for those redirects the page warns that the local application cannot be verified. Dynamic clients are labelled unverified, and their self-declared names are not shown.
+
+Each refresh grant records whether its client was managed or dynamic. Removing a managed client stops its grants from renewing, and turning dynamic registration off stops every dynamic client's grants, even while the other kind stays allowed.
 
 The page needs cookies (`__Host-ldmcp-consent-*`, `__Host-ldmcp-auth-*`) and must be served over HTTPS at `LIGHTDASH_TOOLS_MCP_PUBLIC_URL`. Approve and finish the Lightdash sign-in in the same browser. Every client redirect carries RFC 9207 `iss`.
 
 Request bodies follow each protocol: `/oauth/token` and the consent POST accept only `application/x-www-form-urlencoded` (RFC 6749), and `/oauth/register` accepts only `application/json` (RFC 7591). Any other body is `400 invalid_request`. The broker grants no OAuth scopes. The authorization boundary is the MCP profile (its tool surface) plus Lightdash RBAC. A non-empty `scope` is refused with `invalid_scope` (RFC 6749 §3.3), metadata advertises `scopes_supported: []`, and tokens carry no scope.
 
 Redirect URIs are an allowlist: `https`, `http` on loopback only (`localhost`, `127.0.0.1`, `[::1]`), a reverse-domain private-use scheme such as `com.example.app:/cb` (RFC 8252 §7.1), and `cursor://` by name for Cursor. Everything else is refused, including `mailto:`, `tel:`, `javascript:` and non-loopback `http`. The consent page shows the exact redirect URI.
+
+`code_challenge_method=S256` is required; an omitted method means `plain` (RFC 7636 §4.3) and is refused.
 
 Authorization errors are answered locally until the client and its redirect URI are proven, so the broker never redirects to an unregistered URI. After that, errors (`invalid_scope`, `invalid_target`, `unsupported_response_type`, `access_denied`, …) are redirected to the client with `state` and `iss` (RFC 6749 §4.1.2.1).
 
@@ -172,28 +178,14 @@ curl -s "https://lightdash-mcp.example.com/.well-known/oauth-authorization-serve
 
 MCP endpoint: `POST/GET/DELETE /semantic-layer/v1/mcp`.
 
-## Extra invoke origins (private load balancer / internal DNS)
+## Private networks
 
-Optional. Use when VPC clients reach the same process for MCP on a **different** origin than `PUBLIC_URL` (internal HTTPS load balancer, private DNS, Kubernetes Service).
+There is one origin for both the OAuth issuer and the MCP resources: `LIGHTDASH_TOOLS_MCP_PUBLIC_URL` (RFC 8414 §3.3, RFC 9207). Clients inside a VPC must reach that same hostname. Two no-code options:
 
-There is one OAuth issuer, `PUBLIC_URL` (RFC 8414 §3.3, RFC 9207). On an extra origin only the MCP resource moves; sign-in still goes to `PUBLIC_URL`, so private clients must be able to reach it (for example with split-horizon DNS that resolves the public hostname to the private load balancer). Do **not** point `LIGHTDASH_TOOLS_MCP_PUBLIC_URL` at the extra origin.
+- **Split-horizon DNS:** inside the VPC, resolve the public hostname to an internal HTTPS load balancer in front of the same service, with the same certificate name.
+- **Cloud Run internal ingress:** with ingress `internal` (or `internal-and-cloud-load-balancing`), VPC clients call the same `run.app` or custom-domain URL through Private Google Access or an internal load balancer.
 
-```bash
-export LIGHTDASH_TOOLS_MCP_INVOKE_ORIGINS="https://mcp.ilb.internal"
-```
-
-Comma-separated absolute origins, no path. Each must be `https`, or `http` on loopback; anything else fails OAuth startup. Matching is the full origin (scheme + host + port), not hostname alone. Scheme comes from `X-Forwarded-Proto` (first value), else TLS, else `http` — set the env origin to the scheme clients use, and make sure the proxy forwards that proto.
-
-On a matching `Host`:
-
-- PRM `resource` is `{invokeOrigin}{profilePath}`, and `authorization_servers` is still `PUBLIC_URL`
-- AS metadata, `/oauth/*` endpoints and `iss` are always on `PUBLIC_URL`
-- Broker tokens are bound to `{invokeOrigin}{profilePath}`
-
-Client contract for those origins:
-
-- Server URL = extra origin + profile path (for example `https://mcp.ilb.internal/semantic-layer/v1/mcp`)
-- Resource URL **empty** (the server URL becomes RFC 8707 `resource`). A public Resource URL causes mismatch
+The browser that approves consent and signs in to Lightdash must also reach `PUBLIC_URL`. `LIGHTDASH_TOOLS_MCP_INVOKE_ORIGINS` was removed (ADR-0040) and now fails startup.
 
 ## Secondary: PAT / local
 
@@ -229,7 +221,6 @@ After deploying the dual-leg broker, re-run the client OAuth login so cached raw
 | :------------------------------------ | :------------------------------------------------------------------------ |
 | `LIGHTDASH_URL`                       | Lightdash instance                                                        |
 | `LIGHTDASH_TOOLS_MCP_PUBLIC_URL`      | Public base URL (required for OAuth)                                      |
-| `LIGHTDASH_TOOLS_MCP_INVOKE_ORIGINS`  | Optional extra MCP resource origins (comma-separated; https or loopback)  |
 | `LIGHTDASH_TOOLS_OAUTH_CLIENT_ID`     | Server-held Lightdash app client id                                       |
 | `LIGHTDASH_TOOLS_OAUTH_CLIENT_SECRET` | Server-held Lightdash app client secret (also derives MCP token AEAD key) |
 | `LIGHTDASH_TOOLS_MCP_SHARED_KEY`      | Secondary shared-key gateway                                              |
@@ -247,20 +238,19 @@ CLI-only (ignored for MCP auth): `LIGHTDASH_TOOLS_SAFETY_MODE`, `DRY_RUN`. Share
 
 ## Broker routes
 
-| Path                                      | Purpose                                                                                           |
-| :---------------------------------------- | :------------------------------------------------------------------------------------------------ |
-| `/oauth/authorize`                        | GET: validate and show the consent page. POST: approve/deny                                       |
-| `/oauth/callback`                         | Lightdash redirect; exchange code with client secret                                              |
-| `/oauth/token`                            | PKCE + same `resource`; mint `ldmcp1.*` MCP access token                                          |
-| `/oauth/register`                         | Thin DCR stub (public client); 404 when dynamic registration is off                               |
-| `/.well-known/oauth-authorization-server` | Broker AS metadata; issuer and every endpoint on `PUBLIC_URL`                                     |
-| `/.well-known/oauth-protected-resource`   | PRM (`resource` follows a matching invoke origin; `authorization_servers` is always `PUBLIC_URL`) |
-| `/health/live`, `/health/ready`           | Unauthenticated process probes (not OAuth; see [cloud-run.md](cloud-run.md))                      |
+| Path                                      | Purpose                                                                      |
+| :---------------------------------------- | :--------------------------------------------------------------------------- |
+| `/oauth/authorize`                        | GET: validate and show the consent page. POST: approve/deny                  |
+| `/oauth/callback`                         | Lightdash redirect; exchange code with client secret                         |
+| `/oauth/token`                            | PKCE + same `resource`; mint `ldmcp1.*` MCP access token                     |
+| `/oauth/register`                         | Thin DCR stub (public client); 404 when dynamic registration is off          |
+| `/.well-known/oauth-authorization-server` | Broker AS metadata; issuer and every endpoint on `PUBLIC_URL`                |
+| `/.well-known/oauth-protected-resource`   | PRM (`resource` and `authorization_servers` are always on `PUBLIC_URL`)      |
+| `/health/live`, `/health/ready`           | Unauthenticated process probes (not OAuth; see [cloud-run.md](cloud-run.md)) |
 
 ## Related
 
 - [ADR-0026 — dual-leg MCP OAuth token boundary](../adr/0026-mcp-oauth-dual-leg-token-boundary.md)
-- [ADR-0027 — extra invoke origins](../adr/0027-mcp-oauth-extra-invoke-origins.md)
 - [cursor-claude.md](cursor-claude.md)
 - [cloud-run.md](cloud-run.md)
 - [mcp-oauth-threat-model.md](mcp-oauth-threat-model.md)

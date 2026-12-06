@@ -16,11 +16,15 @@ export class RefreshStoreError extends Error {
   }
 }
 
+/** How the client was admitted: operator config, or dynamic registration. */
+export type OAuthClientKind = 'dynamic' | 'managed';
+
 /** Fields stored next to the encrypted upstream refresh token. */
 export interface RefreshStoreRecord {
   familyId: string;
   firstIssuedAtMs: number;
   clientId: string;
+  clientKind: OAuthClientKind;
   resource: string;
   encryptedRefreshToken: string;
 }

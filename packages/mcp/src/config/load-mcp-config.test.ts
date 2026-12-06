@@ -280,38 +280,10 @@ describe('loadMcpHttpConfig', () => {
     expect(config.publicUrl).toBe('http://127.0.0.1:3100');
   });
 
-  it('parses extra invoke origins in OAuth mode', () => {
+  it('refuses the removed extra invoke origins setting (ADR-0040)', () => {
     setOAuthCreds();
-    process.env[ENV_LIGHTDASH_TOOLS_MCP_INVOKE_ORIGINS] =
-      'https://mcp.ilb.internal, https://mcp.example.com';
-
-    const config = loadMcpHttpConfig();
-    expect(config.invokeOrigins.map((origin) => origin.origin)).toEqual([
-      'https://mcp.ilb.internal',
-    ]);
-  });
-
-  it('rejects invalid invoke origins in OAuth mode', () => {
-    setOAuthCreds();
-    process.env[ENV_LIGHTDASH_TOOLS_MCP_INVOKE_ORIGINS] = 'not-a-url';
-
-    expect(() => loadMcpHttpConfig()).toThrow(ENV_LIGHTDASH_TOOLS_MCP_INVOKE_ORIGINS);
-  });
-
-  it('ignores invoke origins outside OAuth mode', () => {
-    process.env.LIGHTDASH_URL = 'https://app.lightdash.cloud';
-    process.env.NODE_ENV = 'development';
-    process.env[ENV_LIGHTDASH_TOOLS_MCP_INVOKE_ORIGINS] = 'not-a-url';
-
-    const config = loadMcpHttpConfig();
-    expect(config.authMode).toBe('none');
-    expect(config.invokeOrigins).toEqual([]);
-  });
-
-  it('refuses non-loopback http invoke origins at startup', () => {
-    setOAuthCreds();
-    process.env[ENV_LIGHTDASH_TOOLS_MCP_INVOKE_ORIGINS] = 'http://mcp.ilb.internal';
-    expect(() => loadMcpHttpConfig()).toThrow(/must be https, or http on loopback/);
+    process.env[ENV_LIGHTDASH_TOOLS_MCP_INVOKE_ORIGINS] = 'https://mcp.ilb.internal';
+    expect(() => loadMcpHttpConfig()).toThrow(/LIGHTDASH_TOOLS_MCP_INVOKE_ORIGINS is removed/);
   });
 
   it('rejects VALIDATE_TOKEN=false in production', () => {

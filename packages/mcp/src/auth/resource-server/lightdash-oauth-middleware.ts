@@ -1,7 +1,5 @@
-import { requirePublicUrl } from '../../config/public-url.js';
 import { sendJson } from '../../transports/http-response.js';
 import { extractBearerToken } from '../bearer.js';
-import { resourceOriginForRequest } from '../oauth-broker/invoke-origins.js';
 import { verifyMcpAccessToken } from '../oauth-broker/mcp-access-token.js';
 
 import { validateLightdashAccessToken } from './lightdash-token-validation.js';
@@ -37,9 +35,8 @@ export type OAuthAuthResult = OAuthAuthFailure | OAuthAuthSuccess;
 export function buildBearerRequiredFailure(
   config: McpHttpConfig,
   mcpPath: string,
-  resourceOrigin: string,
 ): OAuthAuthFailure {
-  const resourceMetadataUrl = getProtectedResourceMetadataPathUrl(config, mcpPath, resourceOrigin);
+  const resourceMetadataUrl = getProtectedResourceMetadataPathUrl(config, mcpPath);
   const scope = config.requiredScopes.join(' ');
   return {
     ok: false,
@@ -75,18 +72,13 @@ export async function authenticateLightdashOAuth(
   config: McpHttpConfig,
   mcpPath: string,
 ): Promise<OAuthAuthResult> {
-  const resourceOrigin = resourceOriginForRequest(
-    req,
-    config.invokeOrigins,
-    requirePublicUrl(config, 'OAuth resource origin'),
-  );
-  const resourceMetadataUrl = getProtectedResourceMetadataPathUrl(config, mcpPath, resourceOrigin);
-  const expectedResource = protectedResourceUri(mcpPath, resourceOrigin);
+  const resourceMetadataUrl = getProtectedResourceMetadataPathUrl(config, mcpPath);
+  const expectedResource = protectedResourceUri(config, mcpPath);
   const scope = config.requiredScopes.join(' ');
   const token = extractBearerToken(req);
 
   if (!token) {
-    return buildBearerRequiredFailure(config, mcpPath, resourceOrigin);
+    return buildBearerRequiredFailure(config, mcpPath);
   }
 
   // The MCP resource server accepts only tokens minted by its co-located authorization

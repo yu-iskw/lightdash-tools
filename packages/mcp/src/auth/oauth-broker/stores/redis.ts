@@ -9,7 +9,12 @@ import {
 } from '../refresh-store.js';
 
 import type { OAuthRefreshConfig } from '../../../config/load-mcp-config.js';
-import type { ConsumeResult, RefreshStore, RefreshStoreRecord } from '../refresh-store.js';
+import type {
+  ConsumeResult,
+  OAuthClientKind,
+  RefreshStore,
+  RefreshStoreRecord,
+} from '../refresh-store.js';
 
 const DATA_PREFIX = 'lightdash-tools:oauth-refresh:';
 const FAMILY_PREFIX = 'lightdash-tools:oauth-refresh-family:';
@@ -20,6 +25,7 @@ interface RedisPayload {
   familyId: string;
   firstIssuedAtMs: number;
   clientId: string;
+  clientKind: OAuthClientKind;
   resource: string;
   encryptedRefreshToken: string;
   consumed: boolean;
@@ -360,6 +366,7 @@ function toPayload(record: RefreshStoreRecord, consumed: boolean): RedisPayload 
     familyId: record.familyId,
     firstIssuedAtMs: record.firstIssuedAtMs,
     clientId: record.clientId,
+    clientKind: record.clientKind,
     resource: record.resource,
     encryptedRefreshToken: record.encryptedRefreshToken,
     consumed,
@@ -371,6 +378,7 @@ function toRecord(payload: RedisPayload): RefreshStoreRecord {
     familyId: payload.familyId,
     firstIssuedAtMs: payload.firstIssuedAtMs,
     clientId: payload.clientId,
+    clientKind: payload.clientKind,
     resource: payload.resource,
     encryptedRefreshToken: payload.encryptedRefreshToken,
   };
@@ -397,6 +405,7 @@ function isPayload(value: unknown): value is RedisPayload {
     typeof record.firstIssuedAtMs === 'number' &&
     Number.isSafeInteger(record.firstIssuedAtMs) &&
     typeof record.clientId === 'string' &&
+    (record.clientKind === 'dynamic' || record.clientKind === 'managed') &&
     typeof record.resource === 'string' &&
     typeof record.encryptedRefreshToken === 'string' &&
     typeof record.consumed === 'boolean'

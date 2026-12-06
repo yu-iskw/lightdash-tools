@@ -9,7 +9,6 @@ import {
   MCP_AUTH_MODE_NONE,
   MCP_AUTH_MODE_SHARED_KEY,
 } from '../auth/auth-mode.js';
-import { parseInvokeOrigins } from '../auth/oauth-broker/invoke-origins.js';
 import { getDefaultProfile, listProfilePaths } from '../profiles/index.js';
 
 import {
@@ -21,7 +20,6 @@ import {
   ENV_LIGHTDASH_TOOLS_MCP_ALLOWED_ORIGINS,
   ENV_LIGHTDASH_TOOLS_MCP_HTTP_HOST,
   ENV_LIGHTDASH_TOOLS_MCP_HTTP_PORT,
-  ENV_LIGHTDASH_TOOLS_MCP_INVOKE_ORIGINS,
   ENV_PLATFORM_PORT,
   ENV_LIGHTDASH_TOOLS_MCP_MAX_BODY_BYTES,
   ENV_LIGHTDASH_TOOLS_MCP_PATH,
@@ -213,8 +211,6 @@ export interface McpHttpConfig {
   host: string;
   port: number;
   publicUrl?: string;
-  /** Extra invoke origins. Parsed only in OAuth mode. */
-  invokeOrigins: URL[];
   mcpPath: string;
   /** HTTP mount allowlist. Unrestricted when LIGHTDASH_TOOLS_MCP_PROFILES is unset. */
   enabledProfiles: EnabledProfilesPolicy;
@@ -573,10 +569,6 @@ export function loadMcpHttpConfig(
   const mcpPath = resolveRootMcpPath(enabledProfiles);
   const publicUrl = publicUrlRaw ? normalizePublicUrl(publicUrlRaw, listProfilePaths()) : undefined;
   assertPublicUrlSecurity(authMode, publicUrl);
-  const invokeOrigins =
-    authMode === MCP_AUTH_MODE_LIGHTDASH_OAUTH
-      ? parseInvokeOrigins(readEnv(ENV_LIGHTDASH_TOOLS_MCP_INVOKE_ORIGINS, env), publicUrl)
-      : [];
 
   const validateToken = parseBooleanEnv(
     ENV_LIGHTDASH_TOOLS_MCP_VALIDATE_TOKEN,
@@ -605,7 +597,6 @@ export function loadMcpHttpConfig(
       ENV_PLATFORM_PORT,
     ),
     publicUrl,
-    invokeOrigins,
     mcpPath,
     enabledProfiles,
     promptContextPolicy,

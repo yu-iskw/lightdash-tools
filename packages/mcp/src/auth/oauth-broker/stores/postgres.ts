@@ -10,7 +10,12 @@ import {
 } from '../refresh-store.js';
 
 import type { OAuthRefreshConfig } from '../../../config/load-mcp-config.js';
-import type { ConsumeResult, RefreshStore, RefreshStoreRecord } from '../refresh-store.js';
+import type {
+  ConsumeResult,
+  OAuthClientKind,
+  RefreshStore,
+  RefreshStoreRecord,
+} from '../refresh-store.js';
 
 const TABLE = 'lightdash_tools_oauth_refresh';
 const FAMILY = 'lightdash_tools_oauth_refresh_family';
@@ -26,14 +31,14 @@ const CONSUME_SQL = `WITH marked AS (
       WHERE family_row.family_id = ${TABLE}.family_id
         AND family_row.revoked
     )
-  RETURNING family_id, first_issued_at_ms, client_id, resource, encrypted_refresh_token
+  RETURNING family_id, first_issued_at_ms, client_id, client_kind, resource, encrypted_refresh_token
 )
 SELECT 'ok' AS outcome, family_id, first_issued_at_ms,
-       client_id, resource, encrypted_refresh_token
+       client_id, client_kind, resource, encrypted_refresh_token
 FROM marked
 UNION ALL
 SELECT 'reused', family_id, first_issued_at_ms,
-       client_id, resource, encrypted_refresh_token
+       client_id, client_kind, resource, encrypted_refresh_token
 FROM ${TABLE}
 WHERE handle_digest = $1
   AND NOT EXISTS (SELECT 1 FROM marked)`;
@@ -49,6 +54,7 @@ type StoredRow = {
   family_id: string;
   first_issued_at_ms: number | string;
   client_id: string;
+  client_kind: string;
   resource: string;
   encrypted_refresh_token: string;
 };
@@ -100,6 +106,7 @@ async function ensureRefreshTable(db: SqlQueryable): Promise<void> {
       family_id text NOT NULL,
       first_issued_at_ms bigint NOT NULL,
       client_id text NOT NULL,
+      client_kind text NOT NULL CHECK (client_kind IN ('dynamic', 'managed')),
       resource text NOT NULL,
       encrypted_refresh_token text NOT NULL,
       consumed_at timestamptz
@@ -136,9 +143,9 @@ class PostgresRefreshStore implements RefreshStore {
         )
         INSERT INTO ${TABLE} (
           handle_digest, family_id, first_issued_at_ms,
-          client_id, resource, encrypted_refresh_token
+          client_id, client_kind, resource, encrypted_refresh_token
         )
-        SELECT $3, $1, $4, $5, $6, $7
+        SELECT $3, $1, $4, $5, $6, $7, $8
         FROM family_row
         WHERE revoked = false
         RETURNING handle_digest`,
@@ -148,6 +155,7 @@ class PostgresRefreshStore implements RefreshStore {
           handleDigest,
           record.firstIssuedAtMs,
           record.clientId,
+          record.clientKind,
           record.resource,
           record.encryptedRefreshToken,
         ],
@@ -238,9 +246,15 @@ function mapRow(row: StoredRow): RefreshStoreRecord {
     familyId: row.family_id,
     firstIssuedAtMs: asSafeInteger(row.first_issued_at_ms),
     clientId: row.client_id,
+    clientKind: asClientKind(row.client_kind),
     resource: row.resource,
     encryptedRefreshToken: row.encrypted_refresh_token,
   };
+}
+
+function asClientKind(value: string): OAuthClientKind {
+  if (value === 'dynamic' || value === 'managed') return value;
+  throw new RefreshStoreError('Invalid refresh-store client kind');
 }
 
 function asSafeInteger(value: number | string): number {

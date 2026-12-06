@@ -18,9 +18,14 @@ export interface OAuthProtectedResourceMetadata {
   scopes_supported: string[];
 }
 
-/** RFC 8707 resource URI of a profile MCP path on one resource origin. */
-export function protectedResourceUri(mcpPath: string, resourceOrigin: string): string {
-  return `${resourceOrigin}${normalizeMcpPath(mcpPath)}`;
+/** Origin that serves every MCP resource: the PUBLIC_URL origin. */
+export function publicResourceOrigin(config: McpHttpConfig): string {
+  return new URL(requirePublicUrl(config, OAUTH_PROTECTED_RESOURCE_CONTEXT)).origin;
+}
+
+/** RFC 8707 resource URI of a profile MCP path. */
+export function protectedResourceUri(config: McpHttpConfig, mcpPath: string): string {
+  return `${publicResourceOrigin(config)}${normalizeMcpPath(mcpPath)}`;
 }
 
 /**
@@ -30,12 +35,10 @@ export function protectedResourceUri(mcpPath: string, resourceOrigin: string): s
 export function buildOAuthProtectedResourceMetadata(
   config: McpHttpConfig,
   mcpPath: string,
-  resourceOrigin: string,
 ): OAuthProtectedResourceMetadata {
-  // One canonical issuer (RFC 8414 §3.3, RFC 9207): every resource origin, including an
-  // extra invoke origin, names PUBLIC_URL as its authorization server (ADR-0040).
+  // One canonical issuer (RFC 8414 §3.3, RFC 9207): PUBLIC_URL (ADR-0040).
   return {
-    resource: protectedResourceUri(mcpPath, resourceOrigin),
+    resource: protectedResourceUri(config, mcpPath),
     authorization_servers: [requirePublicUrl(config, OAUTH_PROTECTED_RESOURCE_CONTEXT)],
     bearer_methods_supported: ['header'],
     scopes_supported: config.scopesSupported,
@@ -50,10 +53,9 @@ export function getProtectedResourceMetadataUrl(config: McpHttpConfig): string {
 export function getProtectedResourceMetadataPathUrl(
   config: McpHttpConfig,
   mcpPath: string,
-  resourceOrigin: string,
 ): string {
   const resourcePath = normalizeMcpPath(mcpPath).replace(/^\//, '');
-  return `${resourceOrigin}${OAUTH_PROTECTED_RESOURCE_ROOT}/${resourcePath}`;
+  return `${publicResourceOrigin(config)}${OAUTH_PROTECTED_RESOURCE_ROOT}/${resourcePath}`;
 }
 
 /**

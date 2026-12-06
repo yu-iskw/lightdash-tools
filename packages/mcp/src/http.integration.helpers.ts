@@ -1,10 +1,4 @@
-import {
-  createServer,
-  request as httpRequest,
-  type IncomingHttpHeaders,
-  type Server,
-  type ServerResponse,
-} from 'node:http';
+import { createServer, type Server, type ServerResponse } from 'node:http';
 
 import { SecretString } from '@lightdash-tools/client';
 
@@ -180,54 +174,6 @@ export function brokerAccessToken(
     resource: `${mcpBaseUrl}${path}`,
     expiresAtMs: Date.now() + 60_000,
   }).accessToken;
-}
-
-export function nodeRequest(options: {
-  baseUrl: string;
-  path: string;
-  method?: string;
-  headers?: Record<string, string>;
-  body?: string;
-}): Promise<{
-  status: number;
-  headers: IncomingHttpHeaders;
-  json: unknown;
-}> {
-  const url = new URL(options.path, options.baseUrl);
-  return new Promise((resolve, reject) => {
-    const req = httpRequest(
-      {
-        hostname: url.hostname,
-        port: url.port,
-        path: `${url.pathname}${url.search}`,
-        method: options.method ?? 'GET',
-        headers: options.headers,
-      },
-      (res) => {
-        const chunks: Buffer[] = [];
-        res.on('data', (chunk: Buffer) => chunks.push(chunk));
-        res.on('end', () => {
-          const text = Buffer.concat(chunks).toString('utf8');
-          let json: unknown = text;
-          try {
-            json = JSON.parse(text);
-          } catch {
-            // keep text
-          }
-          resolve({
-            status: res.statusCode ?? 0,
-            headers: res.headers,
-            json,
-          });
-        });
-      },
-    );
-    req.on('error', reject);
-    if (options.body !== undefined) {
-      req.write(options.body);
-    }
-    req.end();
-  });
 }
 
 export async function postMcp(
