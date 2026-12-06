@@ -55,8 +55,11 @@ describe('oauth broker helpers', () => {
     vi.restoreAllMocks();
   });
 
-  it('builds downstream Lightdash authorize URL without MCP resource/scope passthrough', () => {
-    const url = buildLightdashAuthorizeUrl(baseConfig(), { state: 'broker-state' });
+  it('builds downstream Lightdash authorize URL with its own PKCE and no MCP passthrough', () => {
+    const url = buildLightdashAuthorizeUrl(baseConfig(), {
+      state: 'broker-state',
+      codeVerifier: 'upstream-verifier',
+    });
     const parsed = new URL(url);
     expect(parsed.origin + parsed.pathname).toBe(
       'https://app.lightdash.cloud/api/v1/oauth/authorize',
@@ -64,7 +67,11 @@ describe('oauth broker helpers', () => {
     expect(parsed.searchParams.get('client_id')).toBe('ld-client');
     expect(parsed.searchParams.get('redirect_uri')).toBe('https://mcp.example.com/oauth/callback');
     expect(parsed.searchParams.get('state')).toBe('broker-state');
-    expect(parsed.searchParams.get('code_challenge')).toBeNull();
+    // The broker's own S256 challenge (RFC 7636), never the MCP client's.
+    expect(parsed.searchParams.get('code_challenge')).toBe(
+      createHash('sha256').update('upstream-verifier').digest('base64url'),
+    );
+    expect(parsed.searchParams.get('code_challenge_method')).toBe('S256');
     expect(parsed.searchParams.get('resource')).toBeNull();
     expect(parsed.searchParams.get('scope')).toBeNull();
   });
@@ -120,6 +127,7 @@ describe('oauth broker helpers', () => {
       codeChallengeMethod: 'S256',
       resource: RESOURCE,
       browserBindingDigest: 'digest',
+      upstreamCodeVerifier: 'upstream-verifier',
     };
     const pending = await store.createPending(request);
     expect(pending).toBeDefined();
@@ -146,6 +154,7 @@ describe('oauth broker helpers', () => {
       codeChallengeMethod: 'S256',
       resource: RESOURCE,
       browserBindingDigest: 'digest',
+      upstreamCodeVerifier: 'upstream-verifier',
     });
     expect((await store.takePending(pending!.brokerState, () => false)).status).toBe('rejected');
     expect((await store.takePending(pending!.brokerState, () => true)).status).toBe('ok');
@@ -172,6 +181,7 @@ describe('oauth broker helpers', () => {
       codeChallengeMethod: 'S256',
       resource: RESOURCE,
       browserBindingDigest: 'digest',
+      upstreamCodeVerifier: 'upstream-verifier',
     });
     const issued = await store.issueCode(pending!, { accessToken: 'atok' });
 
@@ -199,18 +209,61 @@ describe('oauth broker helpers', () => {
     await exchangeLightdashAuthorizationCode(
       baseConfig({ proxyAuthorization: new SecretString('Bearer proxy-token') }),
       'upstream-code',
+      'upstream-verifier',
     );
 
     expect(fetchMock).toHaveBeenCalledOnce();
     const init = fetchMock.mock.calls[0]![1] as RequestInit;
     const headers = init.headers as Record<string, string>;
     expect(headers['Proxy-Authorization']).toBe('Bearer proxy-token');
+    expect(new URLSearchParams(String(init.body)).get('code_verifier')).toBe('upstream-verifier');
   });
 });
 
 describe('oauth broker DCR + authorize binding', () => {
   afterEach(() => {
     vi.restoreAllMocks();
+  });
+
+  it('rejects explicitly unsupported client metadata and fills in omitted fields (RFC 7591)', async () => {
+    const broker = createOAuthBroker(baseConfig());
+    const register = async (extra: Record<string, unknown>) => {
+      const res = mockRes();
+      await broker.handle(
+        mockReq(
+          'POST',
+          '/oauth/register',
+          JSON.stringify({ redirect_uris: ['http://127.0.0.1:8787/callback'], ...extra }),
+          'application/json',
+        ),
+        res,
+        '/oauth/register',
+      );
+      return res;
+    };
+    for (const misfit of [
+      { token_endpoint_auth_method: 'client_secret_basic' },
+      { response_types: ['token'] },
+      { response_types: 'code' },
+      { grant_types: ['authorization_code', 'client_credentials'] },
+    ]) {
+      const res = await register(misfit);
+      expect(res.statusCode).toBe(400);
+      expect(res.body).toMatchObject({ error: 'invalid_client_metadata' });
+    }
+
+    const typical = await register({
+      token_endpoint_auth_method: 'none',
+      response_types: ['code'],
+      grant_types: ['authorization_code', 'refresh_token'],
+    });
+    expect(typical.statusCode).toBe(201);
+    // Refresh is off here, so the server assigns only the code grant (RFC 7591 §3.2.1).
+    expect(typical.body).toMatchObject({
+      token_endpoint_auth_method: 'none',
+      grant_types: ['authorization_code'],
+    });
+    expect((await register({})).statusCode).toBe(201);
   });
 
   it('registers a unique client_id and allows authorize only for that redirect_uri', async () => {
@@ -484,6 +537,7 @@ describe('oauth broker DCR + authorize binding', () => {
       codeChallengeMethod: 'S256',
       resource: RESOURCE,
       browserBindingDigest: 'digest',
+      upstreamCodeVerifier: 'upstream-verifier',
     });
     const issued = await store.issueCode(pending!, { accessToken: 'ld-access', expiresIn: 3600 });
     const broker = createOAuthBroker(

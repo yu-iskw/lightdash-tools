@@ -66,6 +66,8 @@ export interface PendingAuthorization {
   codeChallengeMethod: string;
   /** Exact RFC 8707 MCP protected-resource URI requested by the client. */
   resource: string;
+  /** The broker's own S256 PKCE verifier for the Lightdash leg. Server-side only. */
+  upstreamCodeVerifier: string;
   createdAt: number;
 }
 

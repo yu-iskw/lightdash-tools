@@ -116,7 +116,7 @@ Grant the sink writer identity permission on the destination bucket after create
 - OAuth identity + Lightdash RBAC
 - `LIGHTDASH_TOOLS_ALLOWED_PROJECT_UUIDS` process ceiling for shared services
 - Optional `X-Lightdash-Project` pin
-- Sessionless HTTP (ADR-0019): sticky `/oauth/*` or single replica for in-memory OAuth broker pending state and authorization codes. Client registrations follow the OAuth store when it is enabled (profile MCP paths scale horizontally via `createMcpHandler`)
+- Sessionless HTTP (ADR-0019): the OAuth broker keeps consent, pending authorizations and authorization codes in process memory. Cloud Run session affinity is best effort, so only a single replica (max instances 1) guarantees correctness for `/oauth/*`; with more replicas a sign-in can land on another instance and fail. Client registrations follow the OAuth store when it is enabled (profile MCP paths scale horizontally via `createMcpHandler`)
 
 ## Deploy example
 
@@ -132,7 +132,7 @@ gcloud run deploy lightdash-mcp \
   --allow-unauthenticated
 ```
 
-`--allow-unauthenticated` on Cloud Run means Google IAM is open; **MCP still requires OAuth bearer** on profile paths. Use sticky sessions / single instance for `/oauth/*` until broker pending-auth uses signed state or CIMD (profile MCP paths need no sticky sessions).
+`--allow-unauthenticated` on Cloud Run means Google IAM is open; **MCP still requires OAuth bearer** on profile paths. Run a single instance for the broker until the consent and authorization-code handshake is shared; session affinity reduces failed sign-ins but does not guarantee them (profile MCP paths need no affinity).
 
 ## Checklist
 

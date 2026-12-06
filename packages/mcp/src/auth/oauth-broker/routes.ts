@@ -1,3 +1,5 @@
+import { randomBytes } from 'node:crypto';
+
 import { listEnabledProfilePaths } from '../../config/enabled-profiles.js';
 import {
   OAUTH_AUTHORIZATION_SERVER_METADATA_PATH,
@@ -35,14 +37,12 @@ import {
   attachRefreshToken,
   cappedExpiryMs,
   DEFAULT_UPSTREAM_ACCESS_SECONDS,
-  digestOfRefreshToken,
   handleRefreshTokenGrant,
   invalidGrant,
   unavailable,
   unsupportedGrantType,
   type TokenErrorResult,
 } from './refresh-grant.js';
-import { ignoreRefreshStoreError } from './refresh-store.js';
 
 import type { McpHttpConfig } from '../../config/load-mcp-config.js';
 import type { OAuthClientPolicy } from '../../config/oauth-client-policy.js';
@@ -334,14 +334,19 @@ async function startUpstreamAuthorization(
   const pending = await ctx.store.createPending({
     ...request,
     browserBindingDigest: binding.digest,
+    upstreamCodeVerifier: randomBytes(32).toString('base64url'),
   });
   if (!pending) {
     sendJson(res, 503, { ...AS_BUSY });
     return;
   }
-  // The MCP resource/scope belong to the client→broker leg. Do not forward them
-  // to Lightdash, whose OAuth client and protected resource are distinct.
-  redirect(res, buildLightdashAuthorizeUrl(ctx.config, { state: pending.brokerState }), [
+  // The MCP resource and PKCE belong to the client→broker leg; Lightdash gets the
+  // broker's own state and PKCE challenge.
+  const upstream = buildLightdashAuthorizeUrl(ctx.config, {
+    state: pending.brokerState,
+    codeVerifier: pending.upstreamCodeVerifier,
+  });
+  redirect(res, upstream, [
     ...extraCookies,
     setFlowCookie('auth', pending.brokerState, binding.value),
   ]);
@@ -537,7 +542,11 @@ async function exchangeUpstreamCode(
 ): Promise<{ code: string } | { error: string }> {
   const exchangeStartedAt = Date.now();
   try {
-    const tokens = await exchangeLightdashAuthorizationCode(ctx.config, code);
+    const tokens = await exchangeLightdashAuthorizationCode(
+      ctx.config,
+      code,
+      pending.upstreamCodeVerifier,
+    );
     // The downstream credential remains server-side. The later MCP token endpoint
     // wraps it in an authenticated-encrypted, resource-bound broker token.
     // A Lightdash refresh token is carried only until that exchange when refresh
@@ -670,6 +679,24 @@ async function sendAuthorizationCodeToken(
   const expiresAtMs = config.oauthRefresh
     ? cappedExpiryMs(nowMs, nowMs, config.oauthRefresh, (upstreamEndMs - nowMs) / 1000)
     : upstreamEndMs;
+  // Mint first: a token that cannot be issued must not leave a stored refresh grant behind.
+  let minted: { accessToken: string; expiresIn: number };
+  try {
+    minted = mintMcpAccessToken(config, {
+      lightdashAccessToken: issued.accessToken,
+      clientId: issued.clientId,
+      resource: issued.resource,
+      expiresAtMs,
+    });
+  } catch (error) {
+    if (!(error instanceof McpAccessTokenExpiredError)) throw error;
+    const expired = invalidGrant(
+      'Upstream Lightdash credential expired before broker token issuance',
+    );
+    sendJson(res, expired.status, expired.body);
+    return;
+  }
+
   const attached =
     config.oauthRefresh && refreshStore
       ? await attachRefreshToken({
@@ -687,48 +714,12 @@ async function sendAuthorizationCodeToken(
     return;
   }
 
-  await sendMintedAccessToken({
-    res,
-    config,
-    refreshStore,
-    issued,
-    expiresAtMs,
-    refreshToken: attached.refreshToken,
+  sendJson(res, 200, {
+    access_token: minted.accessToken,
+    token_type: 'Bearer',
+    expires_in: minted.expiresIn,
+    ...(attached.refreshToken ? { refresh_token: attached.refreshToken } : {}),
   });
-}
-
-async function sendMintedAccessToken(input: {
-  res: ServerResponse;
-  config: McpHttpConfig;
-  refreshStore: RefreshStore | undefined;
-  issued: IssuedAuthorizationCode;
-  expiresAtMs: number;
-  refreshToken: string | undefined;
-}): Promise<void> {
-  try {
-    const minted = mintMcpAccessToken(input.config, {
-      lightdashAccessToken: input.issued.accessToken,
-      clientId: input.issued.clientId,
-      resource: input.issued.resource,
-      expiresAtMs: input.expiresAtMs,
-    });
-    sendJson(input.res, 200, {
-      access_token: minted.accessToken,
-      token_type: 'Bearer',
-      expires_in: minted.expiresIn,
-      ...(input.refreshToken ? { refresh_token: input.refreshToken } : {}),
-    });
-  } catch (error) {
-    if (!(error instanceof McpAccessTokenExpiredError)) throw error;
-    if (input.refreshToken && input.refreshStore) {
-      const digest = digestOfRefreshToken(input.refreshToken);
-      if (digest) await ignoreRefreshStoreError(input.refreshStore.delete(digest));
-    }
-    const expired = invalidGrant(
-      'Upstream Lightdash credential expired before broker token issuance',
-    );
-    sendJson(input.res, expired.status, expired.body);
-  }
 }
 
 /** Parses and validates a refresh request before any grant state is touched (RFC §5.1). */
@@ -797,29 +788,16 @@ async function handleRegister(
   if (!metadata) return;
 
   // Public MCP client DCR; confidential Lightdash credentials stay server-side.
-  const listed = metadata.redirect_uris;
-  const redirectUris = Array.isArray(listed) ? [...new Set(listed)] : [];
-  if (
-    redirectUris.length === 0 ||
-    redirectUris.length > MAX_REGISTERED_REDIRECTS ||
-    !redirectUris.every((uri): uri is string => typeof uri === 'string')
-  ) {
-    sendJson(res, 400, {
-      error: 'invalid_client_metadata',
-      error_description: `redirect_uris must list 1 to ${MAX_REGISTERED_REDIRECTS} URIs`,
-    });
+  const redirectUris = registrationRedirectUris(metadata.redirect_uris);
+  if (!Array.isArray(redirectUris)) {
+    sendJson(res, 400, redirectUris);
     return;
   }
 
-  for (const uri of redirectUris) {
-    if (!isAllowedClientRedirectUri(uri)) {
-      sendJson(res, 400, {
-        error: 'invalid_redirect_uri',
-        error_description:
-          'Each redirect_uri must be https, loopback http, or a reverse-domain private-use scheme',
-      });
-      return;
-    }
+  const misfit = unsupportedClientMetadata(metadata);
+  if (misfit) {
+    sendJson(res, 400, { error: 'invalid_client_metadata', error_description: misfit });
+    return;
   }
 
   const registered = await ctx.store.registerClient(redirectUris);
@@ -837,6 +815,60 @@ async function handleRegister(
     token_endpoint_auth_method: 'none',
     client_name: typeof metadata.client_name === 'string' ? metadata.client_name : 'MCP Client',
   });
+}
+
+function registrationRedirectUris(
+  listed: unknown,
+): string[] | { error: string; error_description: string } {
+  const uris = Array.isArray(listed) ? [...new Set(listed)] : [];
+  if (
+    uris.length === 0 ||
+    uris.length > MAX_REGISTERED_REDIRECTS ||
+    !uris.every((uri): uri is string => typeof uri === 'string')
+  ) {
+    return {
+      error: 'invalid_client_metadata',
+      error_description: `redirect_uris must list 1 to ${MAX_REGISTERED_REDIRECTS} URIs`,
+    };
+  }
+  if (!uris.every(isAllowedClientRedirectUri)) {
+    return {
+      error: 'invalid_redirect_uri',
+      error_description:
+        'Each redirect_uri must be https, loopback http, or a reverse-domain private-use scheme',
+    };
+  }
+  return uris;
+}
+
+const SUPPORTED_GRANT_TYPES: ReadonlySet<unknown> = new Set([
+  'authorization_code',
+  'refresh_token',
+]);
+
+/**
+ * Public-client DCR contract (RFC 7591). A field that is present must name something the
+ * broker supports; an omitted field gets the broker's value. The response lists what the
+ * server assigned (§3.2.1), e.g. no `refresh_token` grant when refresh is off.
+ */
+function unsupportedClientMetadata(metadata: Record<string, unknown>): string | undefined {
+  const { token_endpoint_auth_method: authMethod, response_types, grant_types } = metadata;
+  if (authMethod !== undefined && authMethod !== 'none') {
+    return 'token_endpoint_auth_method must be none (public clients only)';
+  }
+  if (
+    response_types !== undefined &&
+    !(Array.isArray(response_types) && response_types.every((type) => type === 'code'))
+  ) {
+    return 'response_types must be ["code"]';
+  }
+  if (
+    grant_types !== undefined &&
+    !(Array.isArray(grant_types) && grant_types.every((type) => SUPPORTED_GRANT_TYPES.has(type)))
+  ) {
+    return 'grant_types may list only authorization_code and refresh_token';
+  }
+  return undefined;
 }
 
 const BROKER_PATHS: ReadonlySet<string> = new Set([

@@ -213,6 +213,30 @@ describe('broker consent (default policy: open DCR, consent required)', () => {
     expect(target.searchParams.get('iss')).toBe(TEST_ISSUER_ORIGIN);
   });
 
+  it('runs its own S256 PKCE on the Lightdash leg (RFC 9700 §2.1.1)', async () => {
+    const broker = createOAuthBroker(config());
+    const clientId = await register(broker);
+    const flow = await authorizeAndApprove(broker, authorizeUrl(clientId));
+    const upstream = location(flow.res);
+    const upstreamChallenge = upstream.searchParams.get('code_challenge');
+    expect(upstream.searchParams.get('code_challenge_method')).toBe('S256');
+    expect(upstreamChallenge).toMatch(/^[\w-]{43}$/);
+    expect(upstreamChallenge).not.toBe(CHALLENGE);
+
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValue(
+        upstreamResponse({ access_token: 'ld-access', expires_in: 3600, token_type: 'Bearer' }),
+      );
+    vi.stubGlobal('fetch', fetchMock);
+    await completeCallback(broker, flow);
+    const sent = new URLSearchParams(String((fetchMock.mock.calls[0]![1] as RequestInit).body));
+    const verifier = sent.get('code_verifier');
+    expect(verifier).toBeTruthy();
+    expect(createHash('sha256').update(verifier!).digest('base64url')).toBe(upstreamChallenge);
+    vi.unstubAllGlobals();
+  });
+
   it('binds the callback to the approving browser without burning the pending flow', async () => {
     vi.stubGlobal(
       'fetch',

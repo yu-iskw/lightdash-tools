@@ -1,3 +1,5 @@
+import { createHash } from 'node:crypto';
+
 import { getOAuthCallbackUrl, type McpHttpConfig } from '../../config/load-mcp-config.js';
 import {
   LIGHTDASH_OAUTH_AUTHORIZE_ENDPOINT,
@@ -146,11 +148,13 @@ export function lightdashTokenOutcome(error: unknown): LightdashTokenOutcome | u
 export async function exchangeLightdashAuthorizationCode(
   config: McpHttpConfig,
   code: string,
+  codeVerifier: string,
 ): Promise<LightdashTokenResponse> {
   const credentials = requireClientCredentials(config);
   const body = new URLSearchParams({
     grant_type: 'authorization_code',
     code,
+    code_verifier: codeVerifier,
     redirect_uri: getOAuthCallbackUrl(config),
     client_id: credentials.clientId,
     client_secret: credentials.clientSecret,
@@ -304,14 +308,15 @@ function readOAuthErrorCode(body: string): string | undefined {
  * Builds the downstream Lightdash authorize URL for the server-held confidential client.
  *
  * Client PKCE, MCP scopes, and RFC 8707 `resource` are properties of the MCP client→broker
- * authorization leg. They must not be forwarded blindly to Lightdash: the downstream
- * authorization leg has a different client and protected resource. The broker state is the
- * only client-flow correlation value propagated upstream.
+ * authorization leg and are not forwarded. The broker runs its own S256 PKCE on this leg
+ * (RFC 9700 §2.1.1; Lightdash requires it for security-strict organizations) with a
+ * per-flow verifier that never leaves the server.
  */
 export function buildLightdashAuthorizeUrl(
   config: McpHttpConfig,
   params: {
     state: string;
+    codeVerifier: string;
   },
 ): string {
   if (!config.oauthClientId) {
@@ -323,5 +328,10 @@ export function buildLightdashAuthorizeUrl(
   url.searchParams.set('client_id', config.oauthClientId);
   url.searchParams.set('redirect_uri', getOAuthCallbackUrl(config));
   url.searchParams.set('state', params.state);
+  url.searchParams.set(
+    'code_challenge',
+    createHash('sha256').update(params.codeVerifier).digest('base64url'),
+  );
+  url.searchParams.set('code_challenge_method', 'S256');
   return url.toString();
 }
