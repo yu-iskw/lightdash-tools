@@ -442,7 +442,7 @@ function resolveOAuthRefresh(
     throw new Error(`${ENV_LIGHTDASH_TOOLS_OAUTH_STORE_KEY} must be a base64-encoded 32-byte key`);
   }
 
-  const maxSessionSeconds = readMaxSessionSeconds(env, MAX_STORE_SESSION_SECONDS);
+  const maxSessionSeconds = readMaxSessionSeconds(env);
   return refreshConfigForKind(
     kindRaw,
     {
@@ -460,16 +460,15 @@ const MIN_ACCESS_MAX_SECONDS = 60;
 const MAX_ACCESS_MAX_SECONDS = 3600;
 const DEFAULT_ACCESS_MAX_SECONDS = 900;
 
-function readMaxSessionSeconds(env: NodeJS.ProcessEnv, ceiling: number): number {
+function readMaxSessionSeconds(env: NodeJS.ProcessEnv): number {
   const maxRaw = requireRefreshEnv(ENV_LIGHTDASH_TOOLS_MCP_MAX_SESSION_SECONDS, env);
   const maxSessionSeconds = parsePositiveIntegerEnv(
     ENV_LIGHTDASH_TOOLS_MCP_MAX_SESSION_SECONDS,
     maxRaw,
   );
-  if (maxSessionSeconds < 1 || maxSessionSeconds > ceiling) {
+  if (maxSessionSeconds < 1 || maxSessionSeconds > MAX_STORE_SESSION_SECONDS) {
     throw new Error(
-      `${ENV_LIGHTDASH_TOOLS_MCP_MAX_SESSION_SECONDS} must be an integer from 1 to ${ceiling} ` +
-        `for ${ENV_LIGHTDASH_TOOLS_OAUTH_STORE}=${readEnv(ENV_LIGHTDASH_TOOLS_OAUTH_STORE, env)}`,
+      `${ENV_LIGHTDASH_TOOLS_MCP_MAX_SESSION_SECONDS} must be an integer from 1 to ${MAX_STORE_SESSION_SECONDS}`,
     );
   }
   return maxSessionSeconds;

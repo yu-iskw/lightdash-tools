@@ -1,5 +1,5 @@
 import { decodeStoreKey } from '../../../config/oauth-store-key.js';
-import { createSealedClientDirectory } from '../client-directory.js';
+import { createEncryptedClientDirectory } from '../client-directory.js';
 
 import { openFirestoreClientKv, openPostgresClientKv, openRedisClientKv } from './client-kv.js';
 
@@ -15,7 +15,7 @@ export async function openClientDirectory(
 
   const key = decodeStoreKey(refresh.key.expose());
   const opened = await openKv(refresh);
-  const directory = createSealedClientDirectory(opened.kv, { key });
+  const directory = createEncryptedClientDirectory(opened.kv, { key });
   return { ...directory, close: opened.close };
 }
 

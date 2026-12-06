@@ -61,7 +61,7 @@ export function digestOfRefreshToken(token: string): string | undefined {
  */
 export async function attachRefreshToken(input: {
   config: McpHttpConfig;
-  refreshStore?: RefreshStore;
+  refreshStore: RefreshStore;
   issued: IssuedAuthorizationCode;
   nowMs: number;
 }): Promise<AttachRefreshResult> {
@@ -74,8 +74,6 @@ export async function attachRefreshToken(input: {
     );
     return { ok: true };
   }
-  if (!input.refreshStore) return { ok: true };
-
   const minted = mintRefreshHandle();
   try {
     await input.refreshStore.put(
@@ -99,11 +97,6 @@ interface RefreshGrantMatcher {
   clientId: string;
 }
 
-interface RefreshLifetimePolicy {
-  maxSessionSeconds: number;
-  accessMaxSeconds: number;
-}
-
 const NOT_ROTATED = 'Upstream refresh did not rotate the refresh token';
 
 /** A response is a rotation only when it carries a new, different refresh token (RFC §5). */
@@ -122,7 +115,7 @@ function upstreamFailureDescription(outcome: 'rejected' | 'unknown'): string {
 
 export async function handleRefreshTokenGrant(input: {
   config: McpHttpConfig;
-  refreshStore?: RefreshStore;
+  refreshStore: RefreshStore;
   refreshToken: string;
   resource: string;
   clientId: string;
@@ -132,13 +125,11 @@ export async function handleRefreshTokenGrant(input: {
   if (!refresh) return unsupportedGrantType();
 
   const nowMs = input.nowMs ?? Date.now();
-  const match: RefreshGrantMatcher = input;
-  if (!input.refreshStore) return unavailable(REFRESH_STORE_UNAVAILABLE);
 
   const digest = digestOfRefreshToken(input.refreshToken);
   if (!digest) return invalidGrant(INVALID_REFRESH_TOKEN);
 
-  const taken = await takeUsableRecord(input.refreshStore, digest, refresh, match, nowMs);
+  const taken = await takeUsableRecord(input.refreshStore, digest, refresh, input, nowMs);
   if (!taken.ok) return taken.error;
   return rotateRefreshGrant({
     config: input.config,
@@ -282,7 +273,7 @@ export const DEFAULT_UPSTREAM_ACCESS_SECONDS = 3600;
 export function cappedExpiryMs(
   nowMs: number,
   firstIssuedAtMs: number,
-  refresh: RefreshLifetimePolicy,
+  refresh: OAuthRefreshPolicy,
   upstreamExpiresIn: number | undefined,
 ): number {
   const upstreamEnd = nowMs + (upstreamExpiresIn ?? DEFAULT_UPSTREAM_ACCESS_SECONDS) * 1000;
@@ -344,12 +335,8 @@ export async function revokeQuietly(store: RefreshStore, familyId: string): Prom
 function mintRotatedAccessToken(
   input: {
     config: McpHttpConfig;
-    record: {
-      clientId: string;
-      resource: string;
-      firstIssuedAtMs: number;
-    };
-    refresh: RefreshLifetimePolicy;
+    record: RefreshStoreRecord;
+    refresh: OAuthRefreshPolicy;
     nowMs: number;
   },
   rotated: { access_token: string; expires_in?: number },

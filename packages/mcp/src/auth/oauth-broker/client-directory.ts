@@ -43,16 +43,16 @@ interface ClientBlob {
   sealed: string;
 }
 
-export interface SealedClientDirectoryOptions {
+export interface EncryptedClientDirectoryOptions {
   key: Buffer;
   ttlMs?: number;
   now?: () => number;
 }
 
 /** Authenticates each row with the store key. A bad tag deletes the row and returns a miss. */
-export function createSealedClientDirectory(
+export function createEncryptedClientDirectory(
   kv: ClientKv,
-  options: SealedClientDirectoryOptions,
+  options: EncryptedClientDirectoryOptions,
 ): ClientDirectory {
   const ttlMs = options.ttlMs ?? CLIENT_DIRECTORY_TTL_MS;
   const now = options.now ?? Date.now;
@@ -124,7 +124,7 @@ function parseBlob(raw: string): ClientBlob | undefined {
   };
 }
 
-/** In-memory `ClientKv` for sealed-directory tests. */
+/** In-memory `ClientKv` for encrypted-directory tests. */
 export class InMemoryClientKv implements ClientKv {
   readonly rows = new Map<string, string>();
 

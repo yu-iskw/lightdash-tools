@@ -46,6 +46,7 @@ import { ignoreRefreshStoreError } from './refresh-store.js';
 
 import type { McpHttpConfig } from '../../config/load-mcp-config.js';
 import type { OAuthClientPolicy } from '../../config/oauth-client-policy.js';
+import type { AuthorizationServerMetadata } from './as-metadata.js';
 import type {
   AuthorizationRequest,
   IssuedAuthorizationCode,
@@ -83,6 +84,8 @@ interface BrokerContext {
   /** RFC 8414 / RFC 9207 issuer (PUBLIC_URL). */
   issuer: string;
   issuerOrigin: string;
+  /** RFC 8414 metadata; it does not depend on the request (one canonical issuer). */
+  asMetadata: AuthorizationServerMetadata;
 }
 
 /** A client after broker policy resolution (RFC §7.1 `ResolvedClient`, minimal form). */
@@ -201,14 +204,13 @@ function clientAllowsRedirect(client: ResolvedClient, redirectUri: string): bool
   );
 }
 
+/** A 400 OAuth error before any state is touched. */
+type ParamFail = TokenErrorResult & { ok: false };
 /**
- * A 400 OAuth error before any state is touched. `redirect` is set once the client and
- * its redirect URI are proven, so the error goes back to the client (RFC 6749 §4.1.2.1).
+ * An authorization request error. `redirect` is set once the client and its redirect URI
+ * are proven, so the error goes back to the client (RFC 6749 §4.1.2.1).
  */
-type ParamFail = TokenErrorResult & {
-  ok: false;
-  redirect?: { redirectUri: string; clientState?: string };
-};
+type AuthorizeFail = ParamFail & { redirect?: { redirectUri: string; clientState?: string } };
 type AuthorizeParsed = { ok: true; client: ResolvedClient; request: AuthorizationRequest };
 
 function oauthError(error: string, description: string): ParamFail {
@@ -245,25 +247,20 @@ async function parseClientAndRedirect(
 async function parseAuthorizeRequest(
   ctx: BrokerContext,
   query: URLSearchParams,
-): Promise<AuthorizeParsed | ParamFail> {
+): Promise<AuthorizeFail | AuthorizeParsed> {
   const invalid = findInvalidParam(query);
   if (invalid !== undefined) {
     return oauthError(INVALID_REQUEST, `Parameter ${invalid} is repeated or too long`);
   }
   const registered = await parseClientAndRedirect(ctx, query);
   if (!registered.ok) return registered;
+  const clientState = query.get('state') ?? undefined;
   const flow =
     query.get('response_type') === 'code'
       ? parseFlowParams(ctx, query)
       : oauthError('unsupported_response_type', 'Only response_type=code is supported');
   if (!flow.ok) {
-    return {
-      ...flow,
-      redirect: {
-        redirectUri: registered.redirectUri,
-        clientState: query.get('state') ?? undefined,
-      },
-    };
+    return { ...flow, redirect: { redirectUri: registered.redirectUri, clientState } };
   }
 
   return {
@@ -272,7 +269,7 @@ async function parseAuthorizeRequest(
     request: {
       clientId: registered.client.clientId,
       redirectUri: registered.redirectUri,
-      clientState: query.get('state') ?? undefined,
+      clientState,
       codeChallenge: flow.codeChallenge,
       codeChallengeMethod: 'S256',
       resource: flow.resource,
@@ -673,9 +670,10 @@ async function sendAuthorizationCodeToken(
   const expiresAtMs = config.oauthRefresh
     ? cappedExpiryMs(nowMs, nowMs, config.oauthRefresh, (upstreamEndMs - nowMs) / 1000)
     : upstreamEndMs;
-  const attached = config.oauthRefresh
-    ? await attachRefreshToken({ config, refreshStore, issued, nowMs })
-    : { ok: true as const };
+  const attached =
+    config.oauthRefresh && refreshStore
+      ? await attachRefreshToken({ config, refreshStore, issued, nowMs })
+      : { ok: true as const };
   if (!attached.ok) {
     // The code stays consumed.
     const failed = unavailable('Refresh store is unavailable');
@@ -811,7 +809,7 @@ async function handleRegister(
       sendJson(res, 400, {
         error: 'invalid_redirect_uri',
         error_description:
-          'Each redirect_uri must be https, localhost http, or a non-dangerous custom scheme',
+          'Each redirect_uri must be https, loopback http, or a reverse-domain private-use scheme',
       });
       return;
     }
@@ -832,10 +830,6 @@ async function handleRegister(
     token_endpoint_auth_method: 'none',
     client_name: typeof metadata.client_name === 'string' ? metadata.client_name : 'MCP Client',
   });
-}
-
-function handleAsMetadata(ctx: BrokerContext, res: ServerResponse): void {
-  sendJson(res, 200, buildBrokerAuthorizationServerMetadata(ctx.config));
 }
 
 const BROKER_PATHS: ReadonlySet<string> = new Set([
@@ -874,6 +868,7 @@ export function createOAuthBroker(
     policy: oauthClientPolicyOf(config),
     issuer,
     issuerOrigin: new URL(issuer).origin,
+    asMetadata: buildBrokerAuthorizationServerMetadata(config),
   };
   return {
     async handle(req, res, path): Promise<boolean> {
@@ -887,7 +882,7 @@ export function createOAuthBroker(
       }
 
       if (path === OAUTH_AUTHORIZATION_SERVER_METADATA_PATH && req.method === 'GET') {
-        handleAsMetadata(ctx, res);
+        sendJson(res, 200, ctx.asMetadata);
         return true;
       }
 

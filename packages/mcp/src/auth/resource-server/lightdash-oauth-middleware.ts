@@ -6,7 +6,7 @@ import { verifyMcpAccessToken } from '../oauth-broker/mcp-access-token.js';
 
 import { validateLightdashAccessToken } from './lightdash-token-validation.js';
 import {
-  buildOAuthProtectedResourceMetadata,
+  protectedResourceUri,
   getProtectedResourceMetadataPathUrl,
 } from './oauth-protected-resource.js';
 import { TokenValidationError } from './token-validation-error.js';
@@ -81,11 +81,7 @@ export async function authenticateLightdashOAuth(
     requirePublicUrl(config, 'OAuth resource origin'),
   );
   const resourceMetadataUrl = getProtectedResourceMetadataPathUrl(config, mcpPath, resourceOrigin);
-  const expectedResource = buildOAuthProtectedResourceMetadata(
-    config,
-    mcpPath,
-    resourceOrigin,
-  ).resource;
+  const expectedResource = protectedResourceUri(mcpPath, resourceOrigin);
   const scope = config.requiredScopes.join(' ');
   const token = extractBearerToken(req);
 

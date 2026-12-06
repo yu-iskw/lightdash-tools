@@ -6,7 +6,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { makeTestMcpHttpConfig } from '../../config/test-mcp-http-config.js';
 
 import { buildBrokerAuthorizationServerMetadata } from './as-metadata.js';
-import { createSealedClientDirectory, InMemoryClientKv } from './client-directory.js';
+import { createEncryptedClientDirectory, InMemoryClientKv } from './client-directory.js';
 import {
   buildLightdashAuthorizeUrl,
   exchangeLightdashAuthorizationCode,
@@ -577,7 +577,9 @@ describe('oauth broker client directory', () => {
   }
 
   it('authorizes a client after process memory is gone when the directory has the row', async () => {
-    const directory = createSealedClientDirectory(new InMemoryClientKv(), { key: randomBytes(32) });
+    const directory = createEncryptedClientDirectory(new InMemoryClientKv(), {
+      key: randomBytes(32),
+    });
     const first = createOAuthBroker(
       baseConfig(),
       new InMemoryOAuthBrokerStore({ clientDirectory: directory }),
@@ -595,7 +597,7 @@ describe('oauth broker client directory', () => {
 
   it('rejects a tampered redirect row and deletes it', async () => {
     const kv = new InMemoryClientKv();
-    const directory = createSealedClientDirectory(kv, { key: randomBytes(32) });
+    const directory = createEncryptedClientDirectory(kv, { key: randomBytes(32) });
     const first = createOAuthBroker(
       baseConfig(),
       new InMemoryOAuthBrokerStore({ clientDirectory: directory }),

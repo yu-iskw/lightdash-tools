@@ -1,4 +1,4 @@
-import { isLocalHttpOrigin } from '../../config/normalize-url.js';
+import { isLocalHttpOrigin, isLoopbackIpHost } from '../../config/normalize-url.js';
 
 const MAX_REDIRECT_URI_LENGTH = 2048;
 
@@ -47,7 +47,7 @@ export function isAllowedClientRedirectUri(redirectUri: string): boolean {
 
 /** Loopback IP literal redirect (RFC 8252 §7.3). `localhost` is deliberately excluded. */
 function isLoopbackIpRedirect(url: URL): boolean {
-  return url.protocol === 'http:' && (url.hostname === '127.0.0.1' || url.hostname === '[::1]');
+  return url.protocol === 'http:' && isLoopbackIpHost(url.hostname);
 }
 
 /**

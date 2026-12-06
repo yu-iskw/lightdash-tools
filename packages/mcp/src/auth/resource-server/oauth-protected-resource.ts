@@ -18,6 +18,11 @@ export interface OAuthProtectedResourceMetadata {
   scopes_supported: string[];
 }
 
+/** RFC 8707 resource URI of a profile MCP path on one resource origin. */
+export function protectedResourceUri(mcpPath: string, resourceOrigin: string): string {
+  return `${resourceOrigin}${normalizeMcpPath(mcpPath)}`;
+}
+
 /**
  * Builds MCP OAuth protected-resource metadata for a profile MCP path.
  * Callers must pass an explicit profile path (root PRM uses `config.mcpPath`).
@@ -27,15 +32,11 @@ export function buildOAuthProtectedResourceMetadata(
   mcpPath: string,
   resourceOrigin: string,
 ): OAuthProtectedResourceMetadata {
-  const path = normalizeMcpPath(mcpPath);
-
   // One canonical issuer (RFC 8414 §3.3, RFC 9207): every resource origin, including an
   // extra invoke origin, names PUBLIC_URL as its authorization server (ADR-0040).
   return {
-    resource: `${resourceOrigin}${path}`,
-    authorization_servers: [
-      new URL(requirePublicUrl(config, OAUTH_PROTECTED_RESOURCE_CONTEXT)).origin,
-    ],
+    resource: protectedResourceUri(mcpPath, resourceOrigin),
+    authorization_servers: [requirePublicUrl(config, OAUTH_PROTECTED_RESOURCE_CONTEXT)],
     bearer_methods_supported: ['header'],
     scopes_supported: config.scopesSupported,
   };

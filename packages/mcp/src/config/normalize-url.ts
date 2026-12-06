@@ -35,6 +35,11 @@ export function normalizeMcpPath(path: string): string {
   return stripTrailingSlash(withLeading);
 }
 
+/** True for a loopback IP literal hostname (`127.0.0.1` or `[::1]`, as `URL.hostname` gives it). */
+export function isLoopbackIpHost(hostname: string): boolean {
+  return hostname === '127.0.0.1' || hostname === '[::1]';
+}
+
 /** True when the URL is cleartext HTTP on loopback (localhost, 127.0.0.1 or [::1]). */
 export function isLocalHttpOrigin(url: string): boolean {
   let parsed: URL;
@@ -45,9 +50,5 @@ export function isLocalHttpOrigin(url: string): boolean {
   }
 
   if (parsed.protocol !== 'http:') return false;
-  return (
-    parsed.hostname === 'localhost' ||
-    parsed.hostname === '127.0.0.1' ||
-    parsed.hostname === '[::1]'
-  );
+  return parsed.hostname === 'localhost' || isLoopbackIpHost(parsed.hostname);
 }
