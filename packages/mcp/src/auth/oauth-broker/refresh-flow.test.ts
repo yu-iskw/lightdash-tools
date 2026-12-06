@@ -1,11 +1,10 @@
-import { createHash } from 'node:crypto';
-
 import { SecretString } from '@lightdash-tools/client';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { makeTestMcpHttpConfig } from '../../config/test-mcp-http-config.js';
 
 import { verifyMcpAccessToken } from './mcp-access-token.js';
+import { s256Challenge } from './pkce.js';
 import { encryptRefreshToken } from './refresh-crypto.js';
 import { digestOfRefreshToken, handleRefreshTokenGrant } from './refresh-grant.js';
 import { InMemoryRefreshStore } from './refresh-store.js';
@@ -82,6 +81,46 @@ async function redeemCode(
   return res;
 }
 
+/** Registers (unless managed), approves consent and completes the Lightdash callback. */
+async function approvedCode(
+  upstreamBody: Record<string, unknown>,
+  options: { policy?: OAuthClientPolicy; managedClientId?: string } = {},
+): Promise<{
+  config: McpHttpConfig;
+  store: InMemoryRefreshStore;
+  broker: ReturnType<typeof createOAuthBroker>;
+  clientId: string;
+  code: string;
+  verifier: string;
+}> {
+  const httpConfig = config(options.policy);
+  const store = new InMemoryRefreshStore();
+  const broker = createOAuthBroker(httpConfig, undefined, store);
+  const verifier = 'test-verifier-value-1234567890-abcdefghijklmnop';
+
+  let clientId = options.managedClientId;
+  if (clientId === undefined) {
+    const registerRes = mockRes();
+    await broker.handle(registerReq(REDIRECT_URI), registerRes, '/oauth/register');
+    clientId = (registerRes.body as { client_id: string }).client_id;
+  }
+
+  const authorized = await authorizeAndApprove(
+    broker,
+    `/oauth/authorize?response_type=code&client_id=${encodeURIComponent(clientId)}` +
+      `&redirect_uri=${encodeURIComponent(REDIRECT_URI)}` +
+      `&code_challenge=${encodeURIComponent(s256Challenge(verifier))}&code_challenge_method=S256` +
+      `&resource=${encodeURIComponent(RESOURCE)}`,
+  );
+  vi.stubGlobal(
+    'fetch',
+    vi.fn().mockImplementation(async () => upstreamResponse(upstreamBody)),
+  );
+  const callbackRes = await completeCallback(broker, authorized);
+  const code = new URL(String(callbackRes.headers.Location)).searchParams.get('code')!;
+  return { config: httpConfig, store, broker, clientId, code, verifier };
+}
+
 async function issueBrokerTokens(
   upstream: { access: string; refresh: string },
   options: { policy?: OAuthClientPolicy; managedClientId?: string } = {},
@@ -95,55 +134,19 @@ async function issueBrokerTokens(
   verifier: string;
   broker: ReturnType<typeof createOAuthBroker>;
 }> {
-  const httpConfig = config(options.policy);
-  const store = new InMemoryRefreshStore();
-  const broker = createOAuthBroker(httpConfig, undefined, store);
-  const redirectUri = 'http://127.0.0.1:8787/callback';
-  const verifier = 'test-verifier-value-1234567890-abcdefghijklmnop';
-  const challenge = createHash('sha256').update(verifier).digest('base64url');
-
-  let clientId = options.managedClientId;
-  if (clientId === undefined) {
-    const registerRes = mockRes();
-    await broker.handle(registerReq(redirectUri), registerRes, '/oauth/register');
-    clientId = (registerRes.body as { client_id: string }).client_id;
-  }
-
-  const authorized = await authorizeAndApprove(
-    broker,
-    `/oauth/authorize?response_type=code&client_id=${encodeURIComponent(clientId)}` +
-      `&redirect_uri=${encodeURIComponent(redirectUri)}` +
-      `&code_challenge=${encodeURIComponent(challenge)}&code_challenge_method=S256` +
-      `&resource=${encodeURIComponent(RESOURCE)}`,
+  const flow = await approvedCode(
+    {
+      access_token: upstream.access,
+      refresh_token: upstream.refresh,
+      expires_in: 3600,
+      token_type: 'Bearer',
+    },
+    options,
   );
-
-  vi.stubGlobal(
-    'fetch',
-    vi.fn().mockImplementation(async () =>
-      upstreamResponse({
-        access_token: upstream.access,
-        refresh_token: upstream.refresh,
-        expires_in: 3600,
-        token_type: 'Bearer',
-      }),
-    ),
-  );
-
-  const callbackRes = await completeCallback(broker, authorized);
-  const code = new URL(String(callbackRes.headers.Location)).searchParams.get('code');
-  const tokenRes = await redeemCode(broker, { clientId, code: code!, verifier });
+  const tokenRes = await redeemCode(flow.broker, flow);
   expect(tokenRes.statusCode).toBe(200);
   const body = tokenRes.body as { access_token: string; refresh_token: string };
-  return {
-    config: httpConfig,
-    store,
-    accessToken: body.access_token,
-    refreshToken: body.refresh_token,
-    clientId,
-    code: code!,
-    verifier,
-    broker,
-  };
+  return { ...flow, accessToken: body.access_token, refreshToken: body.refresh_token };
 }
 
 describe('oauth refresh flow', () => {
@@ -654,33 +657,6 @@ describe('authorization code exchange', () => {
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
   });
-
-  async function approvedCode(upstream: Record<string, unknown>): Promise<{
-    broker: ReturnType<typeof createOAuthBroker>;
-    store: InMemoryRefreshStore;
-    clientId: string;
-    code: string;
-    verifier: string;
-  }> {
-    const store = new InMemoryRefreshStore();
-    const broker = createOAuthBroker(config(), undefined, store);
-    const verifier = 'test-verifier-value-1234567890-abcdefghijklmnop';
-    const challenge = createHash('sha256').update(verifier).digest('base64url');
-    const registerRes = mockRes();
-    await broker.handle(registerReq(REDIRECT_URI), registerRes, '/oauth/register');
-    const clientId = (registerRes.body as { client_id: string }).client_id;
-    const authorized = await authorizeAndApprove(
-      broker,
-      `/oauth/authorize?response_type=code&client_id=${encodeURIComponent(clientId)}` +
-        `&redirect_uri=${encodeURIComponent(REDIRECT_URI)}` +
-        `&code_challenge=${encodeURIComponent(challenge)}&code_challenge_method=S256` +
-        `&resource=${encodeURIComponent(RESOURCE)}`,
-    );
-    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(upstreamResponse(upstream)));
-    const callbackRes = await completeCallback(broker, authorized);
-    const code = new URL(String(callbackRes.headers.Location)).searchParams.get('code')!;
-    return { broker, store, clientId, code, verifier };
-  }
 
   it('ignores a scope parameter, which RFC 6749 §4.1.3 does not define (§3.2)', async () => {
     const flow = await approvedCode({

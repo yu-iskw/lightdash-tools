@@ -17,7 +17,6 @@ function pendingInput(clientId = 'c1') {
     codeChallengeMethod: 'S256',
     resource: RESOURCE,
     browserBindingDigest: 'digest',
-    upstreamCodeVerifier: 'upstream-verifier',
   };
 }
 

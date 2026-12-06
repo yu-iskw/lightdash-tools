@@ -1,4 +1,4 @@
-import { createHash, randomBytes } from 'node:crypto';
+import { randomBytes } from 'node:crypto';
 
 import { SecretString } from '@lightdash-tools/client';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -13,7 +13,7 @@ import {
 } from './lightdash-token.js';
 import { verifyMcpAccessToken } from './mcp-access-token.js';
 import { InMemoryOAuthBrokerStore } from './pending-store.js';
-import { verifyPkce } from './pkce.js';
+import { s256Challenge, verifyPkce } from './pkce.js';
 import { createOAuthBroker } from './routes.js';
 import {
   authorizeAndApprove,
@@ -68,9 +68,7 @@ describe('oauth broker helpers', () => {
     expect(parsed.searchParams.get('redirect_uri')).toBe('https://mcp.example.com/oauth/callback');
     expect(parsed.searchParams.get('state')).toBe('broker-state');
     // The broker's own S256 challenge (RFC 7636), never the MCP client's.
-    expect(parsed.searchParams.get('code_challenge')).toBe(
-      createHash('sha256').update('upstream-verifier').digest('base64url'),
-    );
+    expect(parsed.searchParams.get('code_challenge')).toBe(s256Challenge('upstream-verifier'));
     expect(parsed.searchParams.get('code_challenge_method')).toBe('S256');
     expect(parsed.searchParams.get('resource')).toBeNull();
     expect(parsed.searchParams.get('scope')).toBeNull();
@@ -111,7 +109,7 @@ describe('oauth broker helpers', () => {
 
   it('verifies S256 PKCE and rejects PLAIN', () => {
     const verifier = 'test-verifier-value-1234567890-abcdefghijklmnop';
-    const challenge = createHash('sha256').update(verifier).digest('base64url');
+    const challenge = s256Challenge(verifier);
     expect(verifyPkce(verifier, challenge, 'S256')).toBe(true);
     expect(verifyPkce('wrong', challenge, 'S256')).toBe(false);
     expect(verifyPkce(verifier, verifier, 'PLAIN')).toBe(false);
@@ -127,7 +125,6 @@ describe('oauth broker helpers', () => {
       codeChallengeMethod: 'S256',
       resource: RESOURCE,
       browserBindingDigest: 'digest',
-      upstreamCodeVerifier: 'upstream-verifier',
     };
     const pending = await store.createPending(request);
     expect(pending).toBeDefined();
@@ -154,7 +151,6 @@ describe('oauth broker helpers', () => {
       codeChallengeMethod: 'S256',
       resource: RESOURCE,
       browserBindingDigest: 'digest',
-      upstreamCodeVerifier: 'upstream-verifier',
     });
     expect((await store.takePending(pending!.brokerState, () => false)).status).toBe('rejected');
     expect((await store.takePending(pending!.brokerState, () => true)).status).toBe('ok');
@@ -173,7 +169,7 @@ describe('oauth broker helpers', () => {
   it('validates PKCE before consuming so a failed attempt does not burn the code', async () => {
     const store = new InMemoryOAuthBrokerStore();
     const verifier = 'test-verifier-value-1234567890-abcdefghijklmnop';
-    const challenge = createHash('sha256').update(verifier).digest('base64url');
+    const challenge = s256Challenge(verifier);
     const pending = await store.createPending({
       clientId: 'client-a',
       redirectUri: 'http://localhost:8787/callback',
@@ -181,7 +177,6 @@ describe('oauth broker helpers', () => {
       codeChallengeMethod: 'S256',
       resource: RESOURCE,
       browserBindingDigest: 'digest',
-      upstreamCodeVerifier: 'upstream-verifier',
     });
     const issued = await store.issueCode(pending!, { accessToken: 'atok' });
 
@@ -278,7 +273,7 @@ describe('oauth broker DCR + authorize binding', () => {
     expect(registered.client_id).not.toBe('mcp-public-client');
     expect(registered.redirect_uris).toEqual([redirectUri]);
 
-    const challenge = createHash('sha256').update('verifier').digest('base64url');
+    const challenge = s256Challenge('verifier');
     const okResFlow = await authorizeAndApprove(
       broker,
       authorizeUrl(registered.client_id, redirectUri, challenge),
@@ -300,7 +295,7 @@ describe('oauth broker DCR + authorize binding', () => {
 
   it('rejects authorize without prior DCR', async () => {
     const broker = createOAuthBroker(baseConfig());
-    const challenge = createHash('sha256').update('verifier').digest('base64url');
+    const challenge = s256Challenge('verifier');
     const resFlow = await authorizeAndApprove(
       broker,
       authorizeUrl('unknown', 'https://app.example/cb', challenge),
@@ -316,7 +311,7 @@ describe('oauth broker DCR + authorize binding', () => {
     const registerRes = mockRes();
     await broker.handle(registerReq(redirectUri), registerRes, '/oauth/register');
     const { client_id: clientId } = registerRes.body as { client_id: string };
-    const challenge = createHash('sha256').update('verifier').digest('base64url');
+    const challenge = s256Challenge('verifier');
 
     const missingResFlow = await authorizeAndApprove(
       broker,
@@ -351,7 +346,7 @@ describe('oauth broker DCR + authorize binding', () => {
     const registerRes = mockRes();
     await broker.handle(registerReq(redirectUri), registerRes, '/oauth/register');
     const { client_id: clientId } = registerRes.body as { client_id: string };
-    const challenge = createHash('sha256').update('verifier').digest('base64url');
+    const challenge = s256Challenge('verifier');
 
     const authorizeResFlow = await authorizeAndApprove(
       broker,
@@ -371,7 +366,7 @@ describe('oauth broker DCR + authorize binding', () => {
     const registerRes = mockRes();
     await broker.handle(registerReq(redirectUri), registerRes, '/oauth/register');
     const { client_id: clientId } = registerRes.body as { client_id: string };
-    const challenge = createHash('sha256').update('verifier').digest('base64url');
+    const challenge = s256Challenge('verifier');
 
     const authorizeResFlow = await authorizeAndApprove(
       broker,
@@ -388,7 +383,7 @@ describe('oauth broker DCR + authorize binding', () => {
     const broker = createOAuthBroker(config);
     const redirectUri = 'http://127.0.0.1:8787/callback';
     const verifier = 'test-verifier-value-1234567890-abcdefghijklmnop';
-    const challenge = createHash('sha256').update(verifier).digest('base64url');
+    const challenge = s256Challenge(verifier);
 
     const registerRes = mockRes();
     await broker.handle(registerReq(redirectUri), registerRes, '/oauth/register');
@@ -458,7 +453,7 @@ describe('oauth broker DCR + authorize binding', () => {
     const broker = createOAuthBroker(config);
     const redirectUri = 'http://127.0.0.1:8787/callback';
     const verifier = 'test-verifier-value-1234567890-abcdefghijklmnop';
-    const challenge = createHash('sha256').update(verifier).digest('base64url');
+    const challenge = s256Challenge(verifier);
 
     const registerRes = mockRes();
     await broker.handle(registerReq(redirectUri), registerRes, '/oauth/register');
@@ -529,7 +524,7 @@ describe('oauth broker DCR + authorize binding', () => {
   it('binds the token request to the same resource as the authorization request', async () => {
     const store = new InMemoryOAuthBrokerStore();
     const verifier = 'test-verifier-value-1234567890-abcdefghijklmnop';
-    const challenge = createHash('sha256').update(verifier).digest('base64url');
+    const challenge = s256Challenge(verifier);
     const pending = await store.createPending({
       clientId: 'client-a',
       redirectUri: 'http://127.0.0.1:8787/callback',
@@ -537,7 +532,6 @@ describe('oauth broker DCR + authorize binding', () => {
       codeChallengeMethod: 'S256',
       resource: RESOURCE,
       browserBindingDigest: 'digest',
-      upstreamCodeVerifier: 'upstream-verifier',
     });
     const issued = await store.issueCode(pending!, { accessToken: 'ld-access', expiresIn: 3600 });
     const broker = createOAuthBroker(
@@ -594,7 +588,7 @@ describe('oauth broker client directory', () => {
   }
 
   function authorize(broker: ReturnType<typeof createOAuthBroker>, clientId: string) {
-    const challenge = createHash('sha256').update('verifier').digest('base64url');
+    const challenge = s256Challenge('verifier');
     const res = mockRes();
     const pending = broker.handle(
       mockReq('GET', authorizeUrl(clientId, redirectUri, challenge)),

@@ -141,7 +141,7 @@ export interface OAuthBrokerStore {
     accept: (consent: ConsentChallenge) => boolean,
   ): Promise<TakeResult<ConsentChallenge>>;
   createPending(
-    input: Omit<PendingAuthorization, 'brokerState' | 'createdAt'>,
+    input: Omit<PendingAuthorization, 'brokerState' | 'createdAt' | 'upstreamCodeVerifier'>,
   ): Promise<PendingAuthorization | undefined>;
   /** Consumes the pending record only when `accept` returns true (browser binding check). */
   takePending(
@@ -284,7 +284,7 @@ export class InMemoryOAuthBrokerStore implements OAuthBrokerStore {
    * (after TTL cleanup).
    */
   async createPending(
-    input: Omit<PendingAuthorization, 'brokerState' | 'createdAt'>,
+    input: Omit<PendingAuthorization, 'brokerState' | 'createdAt' | 'upstreamCodeVerifier'>,
   ): Promise<PendingAuthorization | undefined> {
     this.cleanup();
     if (this.pendingByBrokerState.size >= this.maxPending) {
@@ -293,6 +293,7 @@ export class InMemoryOAuthBrokerStore implements OAuthBrokerStore {
     const pending: PendingAuthorization = {
       ...input,
       brokerState: randomBytes(24).toString('base64url'),
+      upstreamCodeVerifier: randomBytes(32).toString('base64url'),
       createdAt: Date.now(),
     };
     this.pendingByBrokerState.set(pending.brokerState, pending);

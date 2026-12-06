@@ -1,11 +1,10 @@
-import { createHash } from 'node:crypto';
-
 import { SecretString } from '@lightdash-tools/client';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { makeTestMcpHttpConfig } from '../../config/test-mcp-http-config.js';
 
 import { escapeHtml, isSameOriginPost, renderConsentPage } from './consent.js';
+import { s256Challenge } from './pkce.js';
 import { createOAuthBroker } from './routes.js';
 import {
   authorizeAndApprove,
@@ -27,7 +26,7 @@ import type { OAuthBroker } from './routes.js';
 
 const RESOURCE = 'https://mcp.example.com/semantic-layer/v1/mcp';
 const VERIFIER = 'consent-flow-verifier-0123456789-abcdefghijklmnop';
-const CHALLENGE = createHash('sha256').update(VERIFIER).digest('base64url');
+const CHALLENGE = s256Challenge(VERIFIER);
 const LOOPBACK = 'http://127.0.0.1:8787/callback';
 
 function config(policy?: OAuthClientPolicy): McpHttpConfig {
@@ -233,7 +232,7 @@ describe('broker consent (default policy: open DCR, consent required)', () => {
     const sent = new URLSearchParams(String((fetchMock.mock.calls[0]![1] as RequestInit).body));
     const verifier = sent.get('code_verifier');
     expect(verifier).toBeTruthy();
-    expect(createHash('sha256').update(verifier!).digest('base64url')).toBe(upstreamChallenge);
+    expect(s256Challenge(verifier!)).toBe(upstreamChallenge);
     vi.unstubAllGlobals();
   });
 

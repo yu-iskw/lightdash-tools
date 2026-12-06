@@ -1,10 +1,10 @@
-import { createHash } from 'node:crypto';
-
 import { getOAuthCallbackUrl, type McpHttpConfig } from '../../config/load-mcp-config.js';
 import {
   LIGHTDASH_OAUTH_AUTHORIZE_ENDPOINT,
   LIGHTDASH_OAUTH_TOKEN_ENDPOINT,
 } from '../lightdash-oauth-upstream-contract.js';
+
+import { s256Challenge } from './pkce.js';
 
 export interface LightdashTokenResponse {
   access_token: string;
@@ -328,10 +328,7 @@ export function buildLightdashAuthorizeUrl(
   url.searchParams.set('client_id', config.oauthClientId);
   url.searchParams.set('redirect_uri', getOAuthCallbackUrl(config));
   url.searchParams.set('state', params.state);
-  url.searchParams.set(
-    'code_challenge',
-    createHash('sha256').update(params.codeVerifier).digest('base64url'),
-  );
+  url.searchParams.set('code_challenge', s256Challenge(params.codeVerifier));
   url.searchParams.set('code_challenge_method', 'S256');
   return url.toString();
 }

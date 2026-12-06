@@ -1,5 +1,3 @@
-import { randomBytes } from 'node:crypto';
-
 import { listEnabledProfilePaths } from '../../config/enabled-profiles.js';
 import {
   OAUTH_AUTHORIZATION_SERVER_METADATA_PATH,
@@ -13,7 +11,11 @@ import { requirePublicUrl } from '../../config/public-url.js';
 import { sendJson } from '../../transports/http-response.js';
 import { protectedResourceUri } from '../resource-server/oauth-protected-resource.js';
 
-import { brokerGrantTypes, buildBrokerAuthorizationServerMetadata } from './as-metadata.js';
+import {
+  BROKER_GRANT_TYPES,
+  brokerGrantTypes,
+  buildBrokerAuthorizationServerMetadata,
+} from './as-metadata.js';
 import {
   clearFlowCookie,
   flowCookieMatches,
@@ -334,7 +336,6 @@ async function startUpstreamAuthorization(
   const pending = await ctx.store.createPending({
     ...request,
     browserBindingDigest: binding.digest,
-    upstreamCodeVerifier: randomBytes(32).toString('base64url'),
   });
   if (!pending) {
     sendJson(res, 503, { ...AS_BUSY });
@@ -788,19 +789,13 @@ async function handleRegister(
   if (!metadata) return;
 
   // Public MCP client DCR; confidential Lightdash credentials stay server-side.
-  const redirectUris = registrationRedirectUris(metadata.redirect_uris);
-  if (!Array.isArray(redirectUris)) {
-    sendJson(res, 400, redirectUris);
+  const parsed = parseRegistration(metadata);
+  if (!parsed.ok) {
+    sendJson(res, parsed.status, parsed.body);
     return;
   }
 
-  const misfit = unsupportedClientMetadata(metadata);
-  if (misfit) {
-    sendJson(res, 400, { error: 'invalid_client_metadata', error_description: misfit });
-    return;
-  }
-
-  const registered = await ctx.store.registerClient(redirectUris);
+  const registered = await ctx.store.registerClient(parsed.redirectUris);
   if (!registered) {
     sendJson(res, 503, { ...AS_BUSY });
     return;
@@ -817,34 +812,31 @@ async function handleRegister(
   });
 }
 
-function registrationRedirectUris(
-  listed: unknown,
-): string[] | { error: string; error_description: string } {
-  const uris = Array.isArray(listed) ? [...new Set(listed)] : [];
+/** RFC 7591 registration checks: redirect URIs first, then the public-client contract. */
+function parseRegistration(
+  metadata: Record<string, unknown>,
+): ParamFail | { ok: true; redirectUris: string[] } {
+  const listed = metadata.redirect_uris;
+  const redirectUris = Array.isArray(listed) ? [...new Set(listed)] : [];
   if (
-    uris.length === 0 ||
-    uris.length > MAX_REGISTERED_REDIRECTS ||
-    !uris.every((uri): uri is string => typeof uri === 'string')
+    redirectUris.length === 0 ||
+    redirectUris.length > MAX_REGISTERED_REDIRECTS ||
+    !redirectUris.every((uri): uri is string => typeof uri === 'string')
   ) {
-    return {
-      error: 'invalid_client_metadata',
-      error_description: `redirect_uris must list 1 to ${MAX_REGISTERED_REDIRECTS} URIs`,
-    };
+    return oauthError(
+      'invalid_client_metadata',
+      `redirect_uris must list 1 to ${MAX_REGISTERED_REDIRECTS} URIs`,
+    );
   }
-  if (!uris.every(isAllowedClientRedirectUri)) {
-    return {
-      error: 'invalid_redirect_uri',
-      error_description:
-        'Each redirect_uri must be https, loopback http, or a reverse-domain private-use scheme',
-    };
+  if (!redirectUris.every(isAllowedClientRedirectUri)) {
+    return oauthError(
+      'invalid_redirect_uri',
+      'Each redirect_uri must be https, loopback http, or a reverse-domain private-use scheme',
+    );
   }
-  return uris;
+  const misfit = unsupportedClientMetadata(metadata);
+  return misfit ? oauthError('invalid_client_metadata', misfit) : { ok: true, redirectUris };
 }
-
-const SUPPORTED_GRANT_TYPES: ReadonlySet<unknown> = new Set([
-  'authorization_code',
-  'refresh_token',
-]);
 
 /**
  * Public-client DCR contract (RFC 7591). A field that is present must name something the
@@ -864,9 +856,9 @@ function unsupportedClientMetadata(metadata: Record<string, unknown>): string | 
   }
   if (
     grant_types !== undefined &&
-    !(Array.isArray(grant_types) && grant_types.every((type) => SUPPORTED_GRANT_TYPES.has(type)))
+    !(Array.isArray(grant_types) && grant_types.every((type) => BROKER_GRANT_TYPES.includes(type)))
   ) {
-    return 'grant_types may list only authorization_code and refresh_token';
+    return `grant_types may list only ${BROKER_GRANT_TYPES.join(' and ')}`;
   }
   return undefined;
 }

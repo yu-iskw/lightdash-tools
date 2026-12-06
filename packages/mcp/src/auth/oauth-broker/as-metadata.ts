@@ -18,8 +18,11 @@ export interface AuthorizationServerMetadata {
   authorization_response_iss_parameter_supported: boolean;
 }
 
+/** Every grant the broker implements; refresh is advertised only when a store is configured. */
+export const BROKER_GRANT_TYPES: readonly string[] = ['authorization_code', 'refresh_token'];
+
 export function brokerGrantTypes(config: McpHttpConfig): string[] {
-  return config.oauthRefresh ? ['authorization_code', 'refresh_token'] : ['authorization_code'];
+  return config.oauthRefresh ? [...BROKER_GRANT_TYPES] : ['authorization_code'];
 }
 
 /**
