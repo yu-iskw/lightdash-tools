@@ -2,7 +2,6 @@ import { Pool } from 'pg';
 
 import {
   ignoreRefreshStoreError,
-  RefreshFamilyRevokedError,
   RefreshStoreError,
   sessionEndMs,
   storeErrorCode,
@@ -27,14 +26,14 @@ const CONSUME_SQL = `WITH marked AS (
       WHERE family_row.family_id = ${TABLE}.family_id
         AND family_row.revoked
     )
-  RETURNING family_id, first_issued_at_ms, client_id, resource, scope, encrypted_refresh_token
+  RETURNING family_id, first_issued_at_ms, client_id, resource, encrypted_refresh_token
 )
 SELECT 'ok' AS outcome, family_id, first_issued_at_ms,
-       client_id, resource, scope, encrypted_refresh_token
+       client_id, resource, encrypted_refresh_token
 FROM marked
 UNION ALL
 SELECT 'reused', family_id, first_issued_at_ms,
-       client_id, resource, scope, encrypted_refresh_token
+       client_id, resource, encrypted_refresh_token
 FROM ${TABLE}
 WHERE handle_digest = $1
   AND NOT EXISTS (SELECT 1 FROM marked)`;
@@ -51,7 +50,6 @@ type StoredRow = {
   first_issued_at_ms: number | string;
   client_id: string;
   resource: string;
-  scope: string | null;
   encrypted_refresh_token: string;
 };
 
@@ -103,7 +101,6 @@ async function ensureRefreshTable(db: SqlQueryable): Promise<void> {
       first_issued_at_ms bigint NOT NULL,
       client_id text NOT NULL,
       resource text NOT NULL,
-      scope text,
       encrypted_refresh_token text NOT NULL,
       consumed_at timestamptz
     )`,
@@ -139,9 +136,9 @@ class PostgresRefreshStore implements RefreshStore {
         )
         INSERT INTO ${TABLE} (
           handle_digest, family_id, first_issued_at_ms,
-          client_id, resource, scope, encrypted_refresh_token
+          client_id, resource, encrypted_refresh_token
         )
-        SELECT $3, $1, $4, $5, $6, $7, $8
+        SELECT $3, $1, $4, $5, $6, $7
         FROM family_row
         WHERE revoked = false
         RETURNING handle_digest`,
@@ -152,12 +149,11 @@ class PostgresRefreshStore implements RefreshStore {
           record.firstIssuedAtMs,
           record.clientId,
           record.resource,
-          record.scope ?? null,
           record.encryptedRefreshToken,
         ],
       );
       if (!inserted.rows[0]) {
-        throw new RefreshFamilyRevokedError();
+        throw new RefreshStoreError('Refresh family is revoked');
       }
     });
   }
@@ -243,7 +239,6 @@ function mapRow(row: StoredRow): RefreshStoreRecord {
     firstIssuedAtMs: asSafeInteger(row.first_issued_at_ms),
     clientId: row.client_id,
     resource: row.resource,
-    scope: row.scope ?? undefined,
     encryptedRefreshToken: row.encrypted_refresh_token,
   };
 }

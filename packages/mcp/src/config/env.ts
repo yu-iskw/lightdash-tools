@@ -63,8 +63,6 @@ export const ENV_LIGHTDASH_TOOLS_OAUTH_ALLOW_EXPERIMENTAL_SEALED =
 /** Cap on each broker access token for refresh-enabled grants, in seconds (60–3600, default 900). */
 export const ENV_LIGHTDASH_TOOLS_OAUTH_ACCESS_MAX_SECONDS =
   'LIGHTDASH_TOOLS_OAUTH_ACCESS_MAX_SECONDS';
-/** Broker consent page policy: `required` (default) | `skip` (only with dynamic registration off). */
-export const ENV_LIGHTDASH_TOOLS_OAUTH_CONSENT = 'LIGHTDASH_TOOLS_OAUTH_CONSENT';
 /** Open RFC 7591 client registration at `/oauth/register`: `true` (default) | `false`. */
 export const ENV_LIGHTDASH_TOOLS_OAUTH_DYNAMIC_REGISTRATION =
   'LIGHTDASH_TOOLS_OAUTH_DYNAMIC_REGISTRATION';

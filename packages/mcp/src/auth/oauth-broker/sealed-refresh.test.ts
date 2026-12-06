@@ -18,7 +18,6 @@ const claims = {
   upstreamRefresh: 'ld-refresh-1',
   clientId: 'client-a',
   resource: 'https://mcp.example.com/semantic-layer/v1/mcp',
-  scope: 'read',
   firstIssuedAtMs: 1_700_000_000_000,
 };
 

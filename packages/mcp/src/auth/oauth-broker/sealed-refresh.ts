@@ -4,7 +4,7 @@
  * The Lightdash refresh token sits inside AES-256-GCM ciphertext. The key is
  * derived from the OAuth client secret, same distribution as `ldmcp1.*`.
  * There is no store row to move the ciphertext onto, so the authenticated
- * payload binds client, resource, scope, and the absolute session start.
+ * payload binds client, resource, and the absolute session start.
  * The purpose-string AAD keeps this blob distinct from access tokens and client ids.
  */
 
@@ -23,7 +23,6 @@ export interface SealedRefreshClaims {
   upstreamRefresh: string;
   clientId: string;
   resource: string;
-  scope?: string;
   firstIssuedAtMs: number;
 }
 
@@ -32,7 +31,6 @@ interface SealedRefreshPayload {
   u: string;
   c: string;
   r: string;
-  s?: string;
   t: number;
 }
 
@@ -55,7 +53,6 @@ function isPayload(value: unknown): value is SealedRefreshPayload {
     isNonEmptyString(record.u) &&
     isNonEmptyString(record.c) &&
     isNonEmptyString(record.r) &&
-    (record.s === undefined || typeof record.s === 'string') &&
     typeof record.t === 'number' &&
     Number.isSafeInteger(record.t)
   );
@@ -72,7 +69,6 @@ export function sealRefreshToken(config: McpHttpConfig, claims: SealedRefreshCla
     c: claims.clientId,
     r: claims.resource,
     t: claims.firstIssuedAtMs,
-    ...(claims.scope !== undefined ? { s: claims.scope } : {}),
   };
   const iv = randomBytes(IV_BYTES);
   const cipher = createCipheriv('aes-256-gcm', deriveKey(config), iv);
@@ -119,7 +115,6 @@ export function openSealedRefreshToken(
       upstreamRefresh: parsed.u,
       clientId: parsed.c,
       resource: parsed.r,
-      scope: parsed.s,
       firstIssuedAtMs: parsed.t,
     };
   } catch {

@@ -15,6 +15,7 @@ import {
   completeCallback,
   mockReq,
   mockRes,
+  registerReq,
   upstreamResponse,
 } from './test-broker-flow.js';
 
@@ -75,10 +76,7 @@ async function redeemCode(
   return res;
 }
 
-async function issueBrokerTokens(
-  upstream: { access: string; refresh: string },
-  options: { store?: InMemoryRefreshStore; redeem?: boolean } = {},
-): Promise<{
+async function issueBrokerTokens(upstream: { access: string; refresh: string }): Promise<{
   config: McpHttpConfig;
   store: InMemoryRefreshStore;
   accessToken: string;
@@ -89,18 +87,14 @@ async function issueBrokerTokens(
   broker: ReturnType<typeof createOAuthBroker>;
 }> {
   const httpConfig = config();
-  const store = options.store ?? new InMemoryRefreshStore();
+  const store = new InMemoryRefreshStore();
   const broker = createOAuthBroker(httpConfig, undefined, store);
   const redirectUri = 'http://127.0.0.1:8787/callback';
   const verifier = 'test-verifier-value-1234567890-abcdefghijklmnop';
   const challenge = createHash('sha256').update(verifier).digest('base64url');
 
   const registerRes = mockRes();
-  await broker.handle(
-    mockReq('POST', '/oauth/register', `redirect_uris=${encodeURIComponent(redirectUri)}`),
-    registerRes,
-    '/oauth/register',
-  );
+  await broker.handle(registerReq(redirectUri), registerRes, '/oauth/register');
   const clientId = (registerRes.body as { client_id: string }).client_id;
 
   const authorized = await authorizeAndApprove(
@@ -125,19 +119,6 @@ async function issueBrokerTokens(
 
   const callbackRes = await completeCallback(broker, authorized);
   const code = new URL(String(callbackRes.headers.Location)).searchParams.get('code');
-  if (options.redeem === false) {
-    return {
-      config: httpConfig,
-      store,
-      accessToken: '',
-      refreshToken: '',
-      clientId,
-      code: code!,
-      verifier,
-      broker,
-    };
-  }
-
   const tokenRes = await redeemCode(broker, { clientId, code: code!, verifier });
   expect(tokenRes.statusCode).toBe(200);
   const body = tokenRes.body as { access_token: string; refresh_token: string };
@@ -313,71 +294,34 @@ describe('oauth refresh flow', () => {
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
-  it('revokes the refresh family when an authorization code is replayed', async () => {
+  it('rejects a replayed code without ending the session it minted', async () => {
     const issued = await issueBrokerTokens({ access: 'ld-access', refresh: 'ld-refresh-1' });
-    const fetchMock = vi.mocked(fetch);
-    fetchMock.mockClear();
-    const replay = mockRes();
-    await issued.broker.handle(
-      mockReq(
-        'POST',
-        '/oauth/token',
-        new URLSearchParams({
-          grant_type: 'authorization_code',
-          code: issued.code,
-          redirect_uri: 'http://127.0.0.1:8787/callback',
-          client_id: issued.clientId,
-          code_verifier: issued.verifier,
-          resource: RESOURCE,
-        }).toString(),
-      ),
-      replay,
-      '/oauth/token',
-    );
+    const replay = await redeemCode(issued.broker, issued);
     expect(replay.statusCode).toBe(400);
-    expect((replay.body as { error: string }).error).toBe('invalid_grant');
+    expect(replay.body).toMatchObject({
+      error: 'invalid_grant',
+      error_description: 'Invalid or expired code',
+    });
 
-    // RFC 6749 §4.1.2: the refresh family the code produced is revoked.
-    const afterReplay = await handleRefreshTokenGrant({
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockImplementation(async () =>
+        upstreamResponse({
+          access_token: 'ld-access-2',
+          refresh_token: 'ld-refresh-2',
+          expires_in: 1800,
+          token_type: 'Bearer',
+        }),
+      ),
+    );
+    const refreshed = await handleRefreshTokenGrant({
       config: issued.config,
       refreshStore: issued.store,
       refreshToken: issued.refreshToken,
       clientId: issued.clientId,
       resource: RESOURCE,
     });
-    expect(afterReplay.status).toBe(400);
-    expect(afterReplay.body.error).toBe('invalid_grant');
-    expect(fetchMock).not.toHaveBeenCalled();
-  });
-
-  it('revokes the family when a code replay races the refresh-store write', async () => {
-    let releasePut: () => void = () => undefined;
-    const gate = new Promise<void>((resolve) => {
-      releasePut = resolve;
-    });
-    class SlowStore extends InMemoryRefreshStore {
-      override async put(...args: Parameters<InMemoryRefreshStore['put']>): Promise<void> {
-        await gate;
-        return super.put(...args);
-      }
-    }
-    const store = new SlowStore();
-    const flow = await issueBrokerTokens(
-      { access: 'ld-access', refresh: 'ld-refresh-1' },
-      { store, redeem: false },
-    );
-
-    const original = redeemCode(flow.broker, flow);
-    await new Promise((resolve) => setTimeout(resolve, 0));
-    const replay = await redeemCode(flow.broker, flow);
-    expect((replay.body as { error: string }).error).toBe('invalid_grant');
-    releasePut();
-
-    // The legitimate redemption finishes after the replay: it must not hand out a live family.
-    const first = await original;
-    expect(first.statusCode).toBe(400);
-    expect((first.body as { error: string }).error).toBe('invalid_grant');
-    expect(JSON.stringify(first.body)).not.toContain('ldmcpr1');
+    expect(refreshed.status).toBe(200);
   });
 
   it('drops the consumed handle when the broker token cannot be minted', async () => {
@@ -414,40 +358,49 @@ describe('oauth refresh flow', () => {
     expect(retry.body.error_description).toBe('Invalid or expired refresh token');
   });
 
-  it('releases the handle on client_id or resource mismatch and requires resource', async () => {
+  it.each([
+    ['client_id', { clientId: 'other-client', resource: RESOURCE }, 'client_id mismatch'],
+    [
+      'resource',
+      { clientId: undefined, resource: 'https://mcp.example.com/content-reader/v1/mcp' },
+      'resource mismatch',
+    ],
+  ])(
+    'ends the session when a refresh presents the wrong %s (T06/T07)',
+    async (_label, presented, description) => {
+      const issued = await issueBrokerTokens({ access: 'ld-access', refresh: 'ld-refresh-1' });
+      const fetchMock = vi.fn();
+      vi.stubGlobal('fetch', fetchMock);
+
+      const wrong = await handleRefreshTokenGrant({
+        config: issued.config,
+        refreshStore: issued.store,
+        refreshToken: issued.refreshToken,
+        clientId: presented.clientId ?? issued.clientId,
+        resource: presented.resource,
+      });
+      expect(wrong).toEqual({
+        status: 400,
+        body: { error: 'invalid_grant', error_description: description },
+      });
+
+      // The handle was consumed and its family revoked: the rightful client cannot use it.
+      const owner = await handleRefreshTokenGrant({
+        config: issued.config,
+        refreshStore: issued.store,
+        refreshToken: issued.refreshToken,
+        clientId: issued.clientId,
+        resource: RESOURCE,
+      });
+      expect(owner.status).toBe(400);
+      expect(owner.body.error).toBe('invalid_grant');
+      expect(fetchMock).not.toHaveBeenCalled();
+    },
+  );
+
+  it('rejects a refresh without resource before touching the handle', async () => {
     const issued = await issueBrokerTokens({ access: 'ld-access', refresh: 'ld-refresh-1' });
     const broker = createOAuthBroker(issued.config, undefined, issued.store);
-
-    const badClient = mockRes();
-    await broker.handle(
-      mockReq(
-        'POST',
-        '/oauth/token',
-        new URLSearchParams({
-          grant_type: 'refresh_token',
-          refresh_token: issued.refreshToken,
-          client_id: 'other-client',
-          resource: RESOURCE,
-        }).toString(),
-      ),
-      badClient,
-      '/oauth/token',
-    );
-    expect(badClient.statusCode).toBe(400);
-    expect((badClient.body as { error_description: string }).error_description).toBe(
-      'client_id mismatch',
-    );
-
-    const badResource = await handleRefreshTokenGrant({
-      config: issued.config,
-      refreshStore: issued.store,
-      refreshToken: issued.refreshToken,
-      clientId: issued.clientId,
-      resource: 'https://mcp.example.com/content-reader/v1/mcp',
-    });
-    expect(badResource.status).toBe(400);
-    expect(badResource.body.error_description).toBe('resource mismatch');
-
     vi.stubGlobal(
       'fetch',
       vi.fn().mockImplementation(async () =>
@@ -460,38 +413,29 @@ describe('oauth refresh flow', () => {
       ),
     );
 
-    const omittedResource = mockRes();
-    await broker.handle(
-      mockReq(
-        'POST',
+    const post = async (params: Record<string, string>) => {
+      const res = mockRes();
+      await broker.handle(
+        mockReq(
+          'POST',
+          '/oauth/token',
+          new URLSearchParams({ grant_type: 'refresh_token', ...params }).toString(),
+        ),
+        res,
         '/oauth/token',
-        new URLSearchParams({
-          grant_type: 'refresh_token',
-          refresh_token: issued.refreshToken,
-          client_id: issued.clientId,
-        }).toString(),
-      ),
-      omittedResource,
-      '/oauth/token',
-    );
-    expect(omittedResource.statusCode).toBe(400);
-    expect((omittedResource.body as { error: string }).error).toBe('invalid_request');
+      );
+      return res;
+    };
 
-    const ok = mockRes();
-    await broker.handle(
-      mockReq(
-        'POST',
-        '/oauth/token',
-        new URLSearchParams({
-          grant_type: 'refresh_token',
-          refresh_token: issued.refreshToken,
-          client_id: issued.clientId,
-          resource: RESOURCE,
-        }).toString(),
-      ),
-      ok,
-      '/oauth/token',
-    );
+    const omitted = await post({ refresh_token: issued.refreshToken, client_id: issued.clientId });
+    expect(omitted.statusCode).toBe(400);
+    expect((omitted.body as { error: string }).error).toBe('invalid_request');
+
+    const ok = await post({
+      refresh_token: issued.refreshToken,
+      client_id: issued.clientId,
+      resource: RESOURCE,
+    });
     expect(ok.statusCode).toBe(200);
     expect(ok.headers['Cache-Control']).toBe('no-store');
   });
@@ -565,7 +509,6 @@ describe('oauth refresh flow', () => {
         familyId: stored.record.familyId,
         clientId: stored.record.clientId,
         resource: stored.record.resource,
-        scope: stored.record.scope,
         firstIssuedAtMs: stored.record.firstIssuedAtMs,
       }),
     });

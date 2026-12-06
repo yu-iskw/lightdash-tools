@@ -17,16 +17,14 @@ function resolve(env: Record<string, string>, file = FILE) {
 }
 
 describe('resolveOAuthClientPolicy', () => {
-  it('loads managed clients and allows skip only without dynamic registration', () => {
+  it('loads managed clients with dynamic registration off', () => {
     expect(
       resolve({
         LIGHTDASH_TOOLS_OAUTH_MANAGED_CLIENTS_FILE: '/etc/clients.json',
         LIGHTDASH_TOOLS_OAUTH_DYNAMIC_REGISTRATION: 'false',
-        LIGHTDASH_TOOLS_OAUTH_CONSENT: 'skip',
       }),
     ).toEqual({
       dynamicRegistration: false,
-      consent: 'skip',
       managedClients: [
         {
           clientId: 'claude-code',

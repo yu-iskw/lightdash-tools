@@ -3,10 +3,8 @@
  *
  * - `dynamicRegistration`: open RFC 7591 registration at `/oauth/register` (default on).
  * - `managedClients`: operator-registered public clients with fixed redirect URIs.
- * - `consent`: `required` shows the broker approval page before redirecting to Lightdash.
- *   `skip` is accepted only when dynamic registration is off, because an open registration
- *   endpoint plus a skipped approval lets anyone obtain a victim's Lightdash access by
- *   registering their own redirect URI (confused deputy).
+ *
+ * The broker consent page is always shown; managed clients only change the name it displays.
  */
 
 import { readFileSync } from 'node:fs';
@@ -16,13 +14,10 @@ import { z } from 'zod';
 import { isAllowedClientRedirectUri } from '../auth/oauth-broker/redirect-uri.js';
 
 import {
-  ENV_LIGHTDASH_TOOLS_OAUTH_CONSENT,
   ENV_LIGHTDASH_TOOLS_OAUTH_DYNAMIC_REGISTRATION,
   ENV_LIGHTDASH_TOOLS_OAUTH_MANAGED_CLIENTS_FILE,
 } from './env.js';
 import { parseBooleanEnv, readEnv } from './read-env.js';
-
-export type OAuthConsentPolicy = 'required' | 'skip';
 
 export interface ManagedOAuthClient {
   clientId: string;
@@ -33,14 +28,12 @@ export interface ManagedOAuthClient {
 
 export interface OAuthClientPolicy {
   dynamicRegistration: boolean;
-  consent: OAuthConsentPolicy;
   managedClients: readonly ManagedOAuthClient[];
 }
 
-/** Default policy: open DCR with mandatory consent and no managed clients. */
+/** Default policy: open DCR and no managed clients. */
 export const DEFAULT_OAUTH_CLIENT_POLICY: OAuthClientPolicy = {
   dynamicRegistration: true,
-  consent: 'required',
   managedClients: [],
 };
 
@@ -102,13 +95,6 @@ export function parseManagedClients(json: string, source: string): ManagedOAuthC
   });
 }
 
-function readConsent(raw: string | undefined): OAuthConsentPolicy {
-  if (raw === undefined) return 'required';
-  const value = raw.trim().toLowerCase();
-  if (value === 'required' || value === 'skip') return value;
-  throw new Error(`${ENV_LIGHTDASH_TOOLS_OAUTH_CONSENT} must be required or skip`);
-}
-
 function readUtf8File(path: string): string {
   // eslint-disable-next-line security/detect-non-literal-fs-filename -- operator-configured LIGHTDASH_TOOLS_OAUTH_MANAGED_CLIENTS_FILE, read once at startup
   return readFileSync(path, 'utf8');
@@ -137,13 +123,11 @@ export function resolveOAuthClientPolicy(
   readFile: (path: string) => string = readUtf8File,
 ): OAuthClientPolicy | undefined {
   const dcrRaw = readEnv(ENV_LIGHTDASH_TOOLS_OAUTH_DYNAMIC_REGISTRATION, env);
-  const consentRaw = readEnv(ENV_LIGHTDASH_TOOLS_OAUTH_CONSENT, env);
   const managedPath = readEnv(ENV_LIGHTDASH_TOOLS_OAUTH_MANAGED_CLIENTS_FILE, env);
 
   if (!oauthEnabled) {
     const set = [
       dcrRaw && ENV_LIGHTDASH_TOOLS_OAUTH_DYNAMIC_REGISTRATION,
-      consentRaw && ENV_LIGHTDASH_TOOLS_OAUTH_CONSENT,
       managedPath && ENV_LIGHTDASH_TOOLS_OAUTH_MANAGED_CLIENTS_FILE,
     ].filter(Boolean);
     if (set.length > 0) {
@@ -157,18 +141,10 @@ export function resolveOAuthClientPolicy(
     dcrRaw,
     true,
   );
-  const consent = readConsent(consentRaw);
 
   const managedClients =
     managedPath === undefined ? [] : readManagedClientsFile(managedPath, readFile);
 
-  if (consent === 'skip' && dynamicRegistration) {
-    throw new Error(
-      `${ENV_LIGHTDASH_TOOLS_OAUTH_CONSENT}=skip requires ` +
-        `${ENV_LIGHTDASH_TOOLS_OAUTH_DYNAMIC_REGISTRATION}=false. With open client registration, ` +
-        `skipping broker consent lets any registered client obtain a user's Lightdash access.`,
-    );
-  }
   if (!dynamicRegistration && managedClients.length === 0) {
     throw new Error(
       `${ENV_LIGHTDASH_TOOLS_OAUTH_DYNAMIC_REGISTRATION}=false requires at least one client in ` +
@@ -176,5 +152,5 @@ export function resolveOAuthClientPolicy(
     );
   }
 
-  return { dynamicRegistration, consent, managedClients };
+  return { dynamicRegistration, managedClients };
 }

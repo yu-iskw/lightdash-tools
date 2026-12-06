@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { findInvalidParam, grantBrokerScope, isValidScopeSyntax } from './oauth-params.js';
+import { findInvalidParam } from './oauth-params.js';
 import { isAllowedClientRedirectUri, redirectUriMatches } from './redirect-uri.js';
 
 describe('client redirect URIs', () => {
@@ -42,19 +42,10 @@ describe('client redirect URIs', () => {
 
 describe('OAuth parameters', () => {
   it('flags duplicated singletons and oversized values', () => {
-    expect(findInvalidParam(new URLSearchParams('client_id=a&scope=b'))).toBeUndefined();
+    expect(findInvalidParam(new URLSearchParams('client_id=a&scope=b&scope=c'))).toBeUndefined();
     expect(findInvalidParam(new URLSearchParams('client_id=a&client_id=b'))).toBe('client_id');
     expect(findInvalidParam(new URLSearchParams(`extra=${'x'.repeat(16 * 1024 + 1)}`))).toBe(
       'extra',
     );
-  });
-
-  it('validates scope syntax and grants only supported scopes', () => {
-    expect(isValidScopeSyntax('mcp:read mcp:write')).toBe(true);
-    expect(isValidScopeSyntax('a  b')).toBe(false);
-    expect(isValidScopeSyntax('a"b')).toBe(false);
-    expect(grantBrokerScope('b a c a', ['a', 'b'])).toBe('a b');
-    expect(grantBrokerScope('offline_access', [])).toBeUndefined();
-    expect(grantBrokerScope(undefined, ['a'])).toBeUndefined();
   });
 });

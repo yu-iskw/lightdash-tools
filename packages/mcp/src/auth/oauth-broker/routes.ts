@@ -1,5 +1,3 @@
-import { randomUUID } from 'node:crypto';
-
 import { listEnabledProfilePaths } from '../../config/enabled-profiles.js';
 import {
   OAUTH_AUTHORIZATION_SERVER_METADATA_PATH,
@@ -29,12 +27,7 @@ import {
   exchangeLightdashAuthorizationCode,
 } from './lightdash-token.js';
 import { McpAccessTokenExpiredError, mintMcpAccessToken } from './mcp-access-token.js';
-import {
-  findInvalidParam,
-  grantBrokerScope,
-  isValidScopeSyntax,
-  readOAuthParams,
-} from './oauth-params.js';
+import { findInvalidParam, readJsonObject, readOAuthParams } from './oauth-params.js';
 import { authorizationRequestOf, InMemoryOAuthBrokerStore } from './pending-store.js';
 import { verifyPkce } from './pkce.js';
 import { isAllowedClientRedirectUri, redirectUriMatches } from './redirect-uri.js';
@@ -45,7 +38,6 @@ import {
   digestOfRefreshToken,
   handleRefreshTokenGrant,
   invalidGrant,
-  revokeQuietly,
   unavailable,
   unsupportedGrantType,
   type TokenErrorResult,
@@ -271,16 +263,15 @@ async function parseAuthorizeRequest(
       codeChallenge: flow.codeChallenge,
       codeChallengeMethod: 'S256',
       resource: flow.resource,
-      scope: grantBrokerScope(flow.scope, ctx.config.scopesSupported),
     },
   };
 }
 
-/** PKCE challenge, single MCP resource and scope syntax of an authorization request. */
+/** PKCE challenge and single MCP resource of an authorization request; client `scope` is ignored. */
 function parseFlowParams(
   ctx: BrokerContext,
   query: URLSearchParams,
-): ParamFail | { ok: true; codeChallenge: string; resource: string; scope: string | undefined } {
+): ParamFail | { ok: true; codeChallenge: string; resource: string } {
   const codeChallenge = query.get('code_challenge') ?? '';
   const method = query.get('code_challenge_method') ?? 'S256';
   if (method !== 'S256' || !S256_CHALLENGE_RE.test(codeChallenge)) {
@@ -294,25 +285,21 @@ function parseFlowParams(
   if (resources.length !== 1 || resources[0]!.length === 0) {
     return oauthError(INVALID_REQUEST, 'Exactly one MCP resource parameter is required');
   }
-  const target = parseResourceAndScope(ctx, resources[0]!, query.get('scope') ?? undefined);
+  const target = parseResource(ctx, resources[0]!);
   if (!target.ok) return target;
-  return { ok: true, codeChallenge, resource: target.resource, scope: target.scope };
+  return { ok: true, codeChallenge, resource: target.resource };
 }
 
-/** Shared by authorize and refresh: an enabled profile resource and well-formed scope. */
-function parseResourceAndScope(
+/** Shared by authorize and refresh: the resource must be an enabled profile endpoint. */
+function parseResource(
   ctx: BrokerContext,
   resource: string,
-  scope: string | undefined,
-): ParamFail | { ok: true; resource: string; scope: string | undefined } {
+): ParamFail | { ok: true; resource: string } {
   const canonical = allowedMcpResource(ctx.config, resource);
   if (canonical === undefined) {
     return oauthError('invalid_target', 'resource must identify an enabled MCP profile endpoint');
   }
-  if (scope !== undefined && !isValidScopeSyntax(scope)) {
-    return oauthError('invalid_scope', 'scope is malformed');
-  }
-  return { ok: true, resource: canonical, scope };
+  return { ok: true, resource: canonical };
 }
 
 /** Creates the approved pending record, binds it to this browser and redirects upstream. */
@@ -350,11 +337,6 @@ async function handleAuthorizeGet(
     return;
   }
 
-  if (ctx.policy.consent === 'skip') {
-    await startUpstreamAuthorization(ctx, res, parsed.request);
-    return;
-  }
-
   const binding = newBrowserBinding();
   const consent = await ctx.store.createConsent({
     ...parsed.request,
@@ -377,7 +359,6 @@ async function handleAuthorizeGet(
           redirectUri: consent.redirectUri,
           lightdashUrl: ctx.config.lightdashUrl,
           resource: consent.resource,
-          scope: consent.scope,
           maxSessionSeconds: refresh?.maxSessionSeconds,
         },
         nonce,
@@ -405,10 +386,6 @@ async function handleAuthorizePost(
   req: IncomingMessage,
   res: ServerResponse,
 ): Promise<void> {
-  if (ctx.policy.consent === 'skip') {
-    res.writeHead(405, { Allow: 'GET' }).end();
-    return;
-  }
   if (!isSameOriginPost(req, ctx.issuerOrigin)) {
     sendBrowserError(res, 403, 'This approval did not come from this server’s consent page.');
     return;
@@ -604,7 +581,7 @@ function invalidClient(): TokenErrorResult {
 async function validateTokenGrant(
   ctx: BrokerContext,
   params: URLSearchParams,
-): Promise<TokenErrorResult | { issued: IssuedAuthorizationCode; familyId?: string }> {
+): Promise<IssuedAuthorizationCode | TokenErrorResult> {
   const request = parseTokenGrantRequest(params, Boolean(ctx.config.oauthRefresh));
   if ('status' in request) return request;
 
@@ -612,8 +589,6 @@ async function validateTokenGrant(
 
   // Validate before consuming: a bad verifier, redirect, client or resource does not burn
   // the code, and nothing is ever restored after a consume (RFC §8).
-  const familyId =
-    ctx.refreshStore && ctx.config.oauthRefresh?.kind !== 'sealed' ? randomUUID() : undefined;
   const taken = await ctx.store.takeCode(
     request.code,
     (candidate) =>
@@ -621,20 +596,10 @@ async function validateTokenGrant(
       candidate.clientId === request.clientId &&
       candidate.resource === request.resource &&
       verifyPkce(request.codeVerifier, candidate.codeChallenge, candidate.codeChallengeMethod),
-    familyId,
   );
-  if (taken.status === 'replayed') {
-    // RFC 6749 §4.1.2: revoke what the code produced when possible. Broker access tokens
-    // are stateless and stay valid until expiry; a persistent refresh family is revoked.
-    console.warn('OAuth authorization code replay detected');
-    if (taken.familyId !== undefined && ctx.refreshStore) {
-      await revokeQuietly(ctx.refreshStore, taken.familyId);
-    }
-    return invalidGrant(INVALID_CODE);
-  }
-  // Missing and mismatched codes get the same answer so a caller learns nothing new.
+  // Missing, replayed and mismatched codes get the same answer.
   if (taken.status !== 'ok') return invalidGrant(INVALID_CODE);
-  return { issued: taken.value, familyId };
+  return taken.value;
 }
 
 async function handleToken(
@@ -661,14 +626,13 @@ async function handleToken(
     return;
   }
 
-  await sendAuthorizationCodeToken(ctx, res, grant.issued, grant.familyId);
+  await sendAuthorizationCodeToken(ctx, res, grant);
 }
 
 async function sendAuthorizationCodeToken(
   ctx: BrokerContext,
   res: ServerResponse,
   issued: IssuedAuthorizationCode,
-  familyId: string | undefined,
 ): Promise<void> {
   const { config, refreshStore } = ctx;
   const nowMs = Date.now();
@@ -679,15 +643,11 @@ async function sendAuthorizationCodeToken(
     ? cappedExpiryMs(nowMs, nowMs, config.oauthRefresh, (upstreamEndMs - nowMs) / 1000)
     : upstreamEndMs;
   const attached = config.oauthRefresh
-    ? await attachRefreshToken({ config, refreshStore, issued, nowMs, familyId })
+    ? await attachRefreshToken({ config, refreshStore, issued, nowMs })
     : { ok: true as const };
   if (!attached.ok) {
-    // The code stays consumed. A replay that raced the store write revoked the family
-    // first (its tombstone refused the write): that is invalid_grant, not an outage.
-    const failed =
-      attached.reason === 'revoked'
-        ? invalidGrant(INVALID_CODE)
-        : unavailable('Refresh store is unavailable');
+    // The code stays consumed.
+    const failed = unavailable('Refresh store is unavailable');
     sendJson(res, failed.status, failed.body);
     return;
   }
@@ -715,7 +675,6 @@ async function sendMintedAccessToken(input: {
       lightdashAccessToken: input.issued.accessToken,
       clientId: input.issued.clientId,
       resource: input.issued.resource,
-      scope: input.issued.scope,
       expiresAtMs: input.expiresAtMs,
     });
     sendJson(input.res, 200, {
@@ -723,7 +682,6 @@ async function sendMintedAccessToken(input: {
       token_type: 'Bearer',
       expires_in: minted.expiresIn,
       ...(input.refreshToken ? { refresh_token: input.refreshToken } : {}),
-      ...(input.issued.scope ? { scope: input.issued.scope } : {}),
     });
   } catch (error) {
     if (!(error instanceof McpAccessTokenExpiredError)) throw error;
@@ -742,9 +700,7 @@ async function sendMintedAccessToken(input: {
 async function parseRefreshRequest(
   ctx: BrokerContext,
   params: URLSearchParams,
-): Promise<
-  TokenErrorResult | { refreshToken: string; clientId: string; resource: string; scope?: string }
-> {
+): Promise<TokenErrorResult | { refreshToken: string; clientId: string; resource: string }> {
   const refreshToken = params.get('refresh_token');
   const clientId = params.get('client_id');
   const resource = params.get('resource');
@@ -754,13 +710,13 @@ async function parseRefreshRequest(
       'refresh_token, client_id, and exactly one resource are required',
     );
   }
-  const target = parseResourceAndScope(ctx, resource, params.get('scope') ?? undefined);
+  const target = parseResource(ctx, resource);
   if (!target.ok) return target;
   // A removed managed client, or any dynamic client once registration is disabled, can no
   // longer renew. Dynamic registration expiry is not enforced here yet: registrations live
   // 24h while refresh sessions are longer (aligned in the grant v2 work, RFC §9.1).
   if (!clientAdmittedByPolicy(ctx.policy, clientId)) return invalidClient();
-  return { refreshToken, clientId, resource: target.resource, scope: target.scope };
+  return { refreshToken, clientId, resource: target.resource };
 }
 
 async function handleRefreshGrant(
@@ -799,13 +755,17 @@ async function handleRegister(
     return;
   }
 
-  const params = await readOAuthParams(req, res, ctx.config.maxBodyBytes);
-  if (!params) return;
+  const metadata = await readJsonObject(req, res, ctx.config.maxBodyBytes);
+  if (!metadata) return;
 
   // Public MCP client DCR; confidential Lightdash credentials stay server-side.
-  // JSON bodies expand array redirect_uris; form bodies use repeated keys.
-  const redirectUris = [...new Set(params.getAll('redirect_uris'))];
-  if (redirectUris.length === 0 || redirectUris.length > MAX_REGISTERED_REDIRECTS) {
+  const listed = metadata.redirect_uris;
+  const redirectUris = Array.isArray(listed) ? [...new Set(listed)] : [];
+  if (
+    redirectUris.length === 0 ||
+    redirectUris.length > MAX_REGISTERED_REDIRECTS ||
+    !redirectUris.every((uri): uri is string => typeof uri === 'string')
+  ) {
     sendJson(res, 400, {
       error: 'invalid_client_metadata',
       error_description: `redirect_uris must list 1 to ${MAX_REGISTERED_REDIRECTS} URIs`,
@@ -837,7 +797,7 @@ async function handleRegister(
     grant_types: brokerGrantTypes(ctx.config),
     response_types: ['code'],
     token_endpoint_auth_method: 'none',
-    client_name: params.get('client_name') ?? 'MCP Client',
+    client_name: typeof metadata.client_name === 'string' ? metadata.client_name : 'MCP Client',
   });
 }
 

@@ -90,6 +90,16 @@ export function mockReq(
   return req;
 }
 
+/** RFC 7591 JSON registration request for one redirect URI. */
+export function registerReq(redirectUri: string): IncomingMessage {
+  return mockReq(
+    'POST',
+    '/oauth/register',
+    JSON.stringify({ redirect_uris: [redirectUri] }),
+    'application/json',
+  );
+}
+
 export function setCookies(res: MockResponse): string[] {
   const raw = res.headers['Set-Cookie'];
   if (raw === undefined) return [];
@@ -119,7 +129,7 @@ export interface AuthorizeOutcome {
 
 /**
  * GET /oauth/authorize, then approve the consent page from the same browser when one is
- * shown. With consent skipped by policy the GET already redirects to Lightdash.
+ * shown (an invalid request returns its error without a page).
  */
 export async function authorizeAndApprove(
   broker: OAuthBroker,

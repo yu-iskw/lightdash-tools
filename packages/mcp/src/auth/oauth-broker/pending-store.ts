@@ -28,8 +28,6 @@ export interface AuthorizationRequest {
   codeChallengeMethod: string;
   /** Exact RFC 8707 MCP protected-resource URI requested by the client. */
   resource: string;
-  /** Broker scope granted by policy (never the raw client request). */
-  scope?: string;
 }
 
 /** The authorization request carried by a consent challenge, without consent bookkeeping. */
@@ -41,7 +39,6 @@ export function authorizationRequestOf(record: AuthorizationRequest): Authorizat
     codeChallenge: record.codeChallenge,
     codeChallengeMethod: record.codeChallengeMethod,
     resource: record.resource,
-    scope: record.scope,
   };
 }
 
@@ -56,9 +53,6 @@ export interface ConsentChallenge extends AuthorizationRequest {
 /** Outcome of a predicate-guarded one-time take. `rejected` leaves the record in place. */
 export type TakeResult<T> =
   { status: 'missing' } | { status: 'ok'; value: T } | { status: 'rejected' };
-
-export type TakeCodeResult =
-  TakeResult<IssuedAuthorizationCode> | { status: 'replayed'; familyId?: string };
 
 export interface PendingAuthorization {
   /** Broker state sent to Lightdash (opaque). */
@@ -75,8 +69,6 @@ export interface PendingAuthorization {
   codeChallengeMethod: string;
   /** Exact RFC 8707 MCP protected-resource URI requested by the client. */
   resource: string;
-  /** MCP authorization scope. This is not a downstream Lightdash scope. */
-  scope?: string;
   createdAt: number;
 }
 
@@ -97,8 +89,6 @@ export interface IssuedAuthorizationCode {
   lightdashRefreshToken?: string;
   /** Exact RFC 8707 MCP protected-resource URI bound during authorization. */
   resource: string;
-  /** MCP authorization scope. */
-  scope?: string;
   /** Upstream access-token expiry measured from when the code exchange started. */
   upstreamExpiresAtMs?: number;
   createdAt: number;
@@ -176,16 +166,13 @@ export interface OAuthBrokerStore {
   ): Promise<IssuedAuthorizationCode | undefined>;
   /**
    * One-time code consume guarded by `accept` (redirect, client, resource, PKCE).
-   * A rejected request leaves the code redeemable. A redeemed code becomes a short-lived
-   * replay marker so reuse is detected (RFC 6749 §4.1.2). `familyId` is the refresh family
-   * this redemption will create; it is in the marker from the start, so a replay that races
-   * the refresh-store write still learns what to revoke.
+   * A rejected request leaves the code redeemable; a redeemed code is gone, so a replay
+   * finds nothing.
    */
   takeCode(
     code: string,
     accept: (issued: IssuedAuthorizationCode) => boolean,
-    familyId?: string,
-  ): Promise<TakeCodeResult>;
+  ): Promise<TakeResult<IssuedAuthorizationCode>>;
   /** Peek without consuming (tests / diagnostics). Prefer takeCode for grant paths. */
   getCode(code: string): Promise<IssuedAuthorizationCode | undefined>;
   deleteCode(code: string): Promise<void>;
@@ -196,8 +183,6 @@ export class InMemoryOAuthBrokerStore implements OAuthBrokerStore {
   private readonly consents = new Map<string, ConsentChallenge>();
   private readonly pendingByBrokerState = new Map<string, PendingAuthorization>();
   private readonly codes = new Map<string, IssuedAuthorizationCode>();
-  /** Redeemed code → (family, redeemedAt). Kept for the code TTL to detect replay. */
-  private readonly redeemedCodes = new Map<string, { familyId?: string; redeemedAt: number }>();
   private readonly consentTtlMs: number;
   private readonly maxConsents: number;
   private readonly clients = new Map<string, RegisteredClient>();
@@ -377,7 +362,6 @@ export class InMemoryOAuthBrokerStore implements OAuthBrokerStore {
         ? { lightdashRefreshToken: tokens.lightdashRefreshToken }
         : {}),
       resource: pending.resource,
-      scope: pending.scope,
       ...(tokens.upstreamExpiresAtMs === undefined
         ? {}
         : { upstreamExpiresAtMs: tokens.upstreamExpiresAtMs }),
@@ -391,20 +375,9 @@ export class InMemoryOAuthBrokerStore implements OAuthBrokerStore {
   async takeCode(
     code: string,
     accept: (issued: IssuedAuthorizationCode) => boolean,
-    familyId?: string,
-  ): Promise<TakeCodeResult> {
+  ): Promise<TakeResult<IssuedAuthorizationCode>> {
     this.cleanup();
-    const redeemed = this.redeemedCodes.get(code);
-    if (redeemed) {
-      return redeemed.familyId === undefined
-        ? { status: 'replayed' }
-        : { status: 'replayed', familyId: redeemed.familyId };
-    }
-    const result = takeIf(this.codes, code, accept);
-    if (result.status === 'ok') {
-      this.redeemedCodes.set(code, { familyId, redeemedAt: Date.now() });
-    }
-    return result;
+    return takeIf(this.codes, code, accept);
   }
 
   /** Peek at an issued code without consuming it. */
@@ -424,7 +397,6 @@ export class InMemoryOAuthBrokerStore implements OAuthBrokerStore {
     // These four maps receive entries in timestamp order, so a sweep stops at the first
     // live entry. Clients can be re-inserted with an old createdAt and are fully scanned.
     dropExpiredPrefix(this.consents, (v) => now - v.createdAt >= this.consentTtlMs);
-    dropExpiredPrefix(this.redeemedCodes, (v) => now - v.redeemedAt >= this.codeTtlMs);
     dropExpiredPrefix(this.pendingByBrokerState, (v) => now - v.createdAt >= this.pendingTtlMs);
     dropExpiredPrefix(this.codes, (v) => now - v.createdAt >= this.codeTtlMs);
     dropWhere(this.clients, (v) => now - v.createdAt > this.clientTtlMs);

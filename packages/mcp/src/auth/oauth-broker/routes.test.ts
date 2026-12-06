@@ -20,6 +20,7 @@ import {
   completeCallback,
   mockReq,
   mockRes,
+  registerReq,
   upstreamResponse,
 } from './test-broker-flow.js';
 
@@ -149,7 +150,7 @@ describe('oauth broker helpers', () => {
     const redeemed = await store.takeCode(issued!.code, () => true);
     expect(redeemed.status === 'ok' && redeemed.value.accessToken).toBe('atok');
     expect(redeemed.status === 'ok' && redeemed.value.resource).toBe(RESOURCE);
-    expect((await store.takeCode(issued!.code, () => true)).status).toBe('replayed');
+    expect((await store.takeCode(issued!.code, () => true)).status).toBe('missing');
   });
 
   it('keeps pending state when the browser binding check fails', async () => {
@@ -200,7 +201,7 @@ describe('oauth broker helpers', () => {
       verifyPkce(verifier, code.codeChallenge, code.codeChallengeMethod),
     );
     expect(right.status).toBe('ok');
-    expect((await store.takeCode(issued!.code, () => true)).status).toBe('replayed');
+    expect((await store.takeCode(issued!.code, () => true)).status).toBe('missing');
   });
 
   it('forwards Proxy-Authorization on Lightdash token exchange when configured', async () => {
@@ -233,11 +234,7 @@ describe('oauth broker DCR + authorize binding', () => {
     const redirectUri = 'http://127.0.0.1:8787/callback';
 
     const registerRes = mockRes();
-    await broker.handle(
-      mockReq('POST', '/oauth/register', `redirect_uris=${encodeURIComponent(redirectUri)}`),
-      registerRes,
-      '/oauth/register',
-    );
+    await broker.handle(registerReq(redirectUri), registerRes, '/oauth/register');
     expect(registerRes.statusCode).toBe(201);
     const registered = registerRes.body as { client_id: string; redirect_uris: string[] };
     expect(registered.client_id).toBeTruthy();
@@ -280,11 +277,7 @@ describe('oauth broker DCR + authorize binding', () => {
     const broker = createOAuthBroker(baseConfig());
     const redirectUri = 'http://127.0.0.1:8787/callback';
     const registerRes = mockRes();
-    await broker.handle(
-      mockReq('POST', '/oauth/register', `redirect_uris=${encodeURIComponent(redirectUri)}`),
-      registerRes,
-      '/oauth/register',
-    );
+    await broker.handle(registerReq(redirectUri), registerRes, '/oauth/register');
     const { client_id: clientId } = registerRes.body as { client_id: string };
     const challenge = createHash('sha256').update('verifier').digest('base64url');
 
@@ -315,11 +308,7 @@ describe('oauth broker DCR + authorize binding', () => {
     );
     const redirectUri = 'http://127.0.0.1:8787/callback';
     const registerRes = mockRes();
-    await broker.handle(
-      mockReq('POST', '/oauth/register', `redirect_uris=${encodeURIComponent(redirectUri)}`),
-      registerRes,
-      '/oauth/register',
-    );
+    await broker.handle(registerReq(redirectUri), registerRes, '/oauth/register');
     const { client_id: clientId } = registerRes.body as { client_id: string };
     const challenge = createHash('sha256').update('verifier').digest('base64url');
 
@@ -339,11 +328,7 @@ describe('oauth broker DCR + authorize binding', () => {
     const broker = createOAuthBroker(baseConfig({ publicUrl: 'https://mcp.example.com:443' }));
     const redirectUri = 'http://127.0.0.1:8787/callback';
     const registerRes = mockRes();
-    await broker.handle(
-      mockReq('POST', '/oauth/register', `redirect_uris=${encodeURIComponent(redirectUri)}`),
-      registerRes,
-      '/oauth/register',
-    );
+    await broker.handle(registerReq(redirectUri), registerRes, '/oauth/register');
     const { client_id: clientId } = registerRes.body as { client_id: string };
     const challenge = createHash('sha256').update('verifier').digest('base64url');
 
@@ -362,11 +347,7 @@ describe('oauth broker DCR + authorize binding', () => {
     );
     const redirectUri = 'http://127.0.0.1:8787/callback';
     const registerRes = mockRes();
-    await broker.handle(
-      mockReq('POST', '/oauth/register', `redirect_uris=${encodeURIComponent(redirectUri)}`),
-      registerRes,
-      '/oauth/register',
-    );
+    await broker.handle(registerReq(redirectUri), registerRes, '/oauth/register');
     const { client_id: clientId } = registerRes.body as { client_id: string };
     const challenge = createHash('sha256').update('verifier').digest('base64url');
 
@@ -391,11 +372,7 @@ describe('oauth broker DCR + authorize binding', () => {
     const challenge = createHash('sha256').update(verifier).digest('base64url');
 
     const registerRes = mockRes();
-    await broker.handle(
-      mockReq('POST', '/oauth/register', `redirect_uris=${encodeURIComponent(redirectUri)}`),
-      registerRes,
-      '/oauth/register',
-    );
+    await broker.handle(registerReq(redirectUri), registerRes, '/oauth/register');
     const { client_id: clientId } = registerRes.body as { client_id: string };
 
     const authorizeResFlow = await authorizeAndApprove(
@@ -465,11 +442,7 @@ describe('oauth broker DCR + authorize binding', () => {
     const challenge = createHash('sha256').update(verifier).digest('base64url');
 
     const registerRes = mockRes();
-    await broker.handle(
-      mockReq('POST', '/oauth/register', `redirect_uris=${encodeURIComponent(redirectUri)}`),
-      registerRes,
-      '/oauth/register',
-    );
+    await broker.handle(registerReq(redirectUri), registerRes, '/oauth/register');
     const { client_id: clientId } = registerRes.body as { client_id: string };
 
     const authorizeResFlow = await authorizeAndApprove(
@@ -551,7 +524,6 @@ describe('oauth broker DCR + authorize binding', () => {
       baseConfig({
         oauthClientPolicy: {
           dynamicRegistration: true,
-          consent: 'required',
           managedClients: [
             {
               clientId: 'client-a',
@@ -596,11 +568,7 @@ describe('oauth broker client directory', () => {
 
   async function register(broker: ReturnType<typeof createOAuthBroker>): Promise<string> {
     const registerRes = mockRes();
-    await broker.handle(
-      mockReq('POST', '/oauth/register', `redirect_uris=${encodeURIComponent(redirectUri)}`),
-      registerRes,
-      '/oauth/register',
-    );
+    await broker.handle(registerReq(redirectUri), registerRes, '/oauth/register');
     expect(registerRes.statusCode).toBe(201);
     return (registerRes.body as { client_id: string }).client_id;
   }

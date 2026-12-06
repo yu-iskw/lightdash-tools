@@ -38,6 +38,14 @@ describe('Lightdash token client', () => {
     vi.unstubAllGlobals();
   });
 
+  it.each([1, 366 * 86_400])('accepts an integer expires_in of %i seconds', (expiresIn) => {
+    expect(parseLightdashTokenResponse({ access_token: 'a', expires_in: expiresIn })).toMatchObject(
+      {
+        expires_in: expiresIn,
+      },
+    );
+  });
+
   it('refuses redirects and posts the confidential client', async () => {
     const fetchMock = vi.fn().mockImplementation(async () =>
       upstreamResponse({
@@ -133,6 +141,11 @@ describe('Lightdash token client', () => {
     ['negative expires_in', { access_token: 'a', expires_in: -5 }],
     ['huge expires_in', { access_token: 'a', expires_in: 400 * 86_400 }],
     ['string expires_in', { access_token: 'a', expires_in: '60' }],
+    ['fractional expires_in', { access_token: 'a', expires_in: 0.5 }],
+    ['non-integer expires_in', { access_token: 'a', expires_in: 59.9 }],
+    ['NaN expires_in', { access_token: 'a', expires_in: Number.NaN }],
+    ['infinite expires_in', { access_token: 'a', expires_in: Number.POSITIVE_INFINITY }],
+    ['just over 366 days', { access_token: 'a', expires_in: 366 * 86_400 + 1 }],
     ['oversized token', { access_token: 'a'.repeat(9000) }],
     ['array body', []],
   ])('rejects a malformed success body (%s) as unknown', (_label, body) => {

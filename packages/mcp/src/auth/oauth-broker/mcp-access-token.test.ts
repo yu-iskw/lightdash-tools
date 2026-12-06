@@ -22,7 +22,6 @@ describe('MCP broker access token', () => {
         lightdashAccessToken: 'ld-upstream-secret',
         clientId: 'mcp-client-1',
         resource: RESOURCE,
-        scope: 'mcp:read',
         expiresAtMs: NOW + 60_000,
       },
       NOW,
@@ -35,7 +34,6 @@ describe('MCP broker access token', () => {
       lightdashAccessToken: 'ld-upstream-secret',
       clientId: 'mcp-client-1',
       resource: RESOURCE,
-      scope: 'mcp:read',
     });
   });
 

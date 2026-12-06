@@ -4,14 +4,8 @@ import { decodeStoreKey } from '../../config/oauth-store-key.js';
 
 import { lightdashTokenOutcome, refreshLightdashAccessToken } from './lightdash-token.js';
 import { McpAccessTokenExpiredError, mintMcpAccessToken } from './mcp-access-token.js';
-import { scopeTokens } from './oauth-params.js';
 import { decryptRefreshToken, encryptRefreshToken, RefreshCryptoError } from './refresh-crypto.js';
-import {
-  ignoreRefreshStoreError,
-  RefreshFamilyRevokedError,
-  RefreshStoreError,
-  sessionEndMs,
-} from './refresh-store.js';
+import { ignoreRefreshStoreError, RefreshStoreError, sessionEndMs } from './refresh-store.js';
 import { openSealedRefreshToken, sealRefreshToken } from './sealed-refresh.js';
 
 import type { McpHttpConfig, OAuthRefreshPolicy } from '../../config/load-mcp-config.js';
@@ -33,9 +27,7 @@ interface TokenEndpointResult {
   body: Record<string, number | string | undefined>;
 }
 
-type AttachRefreshResult =
-  | { ok: false; reason: 'revoked' | 'unavailable' }
-  | { ok: true; refreshToken?: string; familyId?: string };
+type AttachRefreshResult = { ok: false } | { ok: true; refreshToken?: string };
 
 type Step<T> = { ok: false; error: TokenErrorResult } | { ok: true; value: T };
 
@@ -66,16 +58,13 @@ export function digestOfRefreshToken(token: string): string | undefined {
 
 /**
  * Stores the upstream refresh token from a code exchange and returns the MCP handle.
- * `ok: false` means the store was unavailable, or the family was revoked by a code replay
- * that raced this write (stores keep a tombstone and refuse the write). Either way the code
- * stays consumed. `familyId` is the id already recorded in the code's replay marker.
+ * `ok: false` means the store was unavailable; the code stays consumed.
  */
 export async function attachRefreshToken(input: {
   config: McpHttpConfig;
   refreshStore?: RefreshStore;
   issued: IssuedAuthorizationCode;
   nowMs: number;
-  familyId?: string;
 }): Promise<AttachRefreshResult> {
   const refresh = input.config.oauthRefresh;
   if (!refresh) return { ok: true };
@@ -93,7 +82,6 @@ export async function attachRefreshToken(input: {
         upstreamRefresh: upstream,
         clientId: input.issued.clientId,
         resource: input.issued.resource,
-        scope: input.issued.scope,
         firstIssuedAtMs: input.nowMs,
       }),
     };
@@ -101,22 +89,20 @@ export async function attachRefreshToken(input: {
   if (!input.refreshStore) return { ok: true };
 
   const minted = mintRefreshHandle();
-  const familyId = input.familyId ?? randomUUID();
   try {
     await input.refreshStore.put(
       minted.digest,
       newRecord(input.issued, refresh, upstream, {
         handleDigest: minted.digest,
-        familyId,
+        familyId: randomUUID(),
         firstIssuedAtMs: input.nowMs,
       }),
     );
   } catch (error) {
-    if (error instanceof RefreshFamilyRevokedError) return { ok: false, reason: 'revoked' };
-    if (error instanceof RefreshStoreError) return { ok: false, reason: 'unavailable' };
+    if (error instanceof RefreshStoreError) return { ok: false };
     throw error;
   }
-  return { ok: true, refreshToken: minted.token, familyId };
+  return { ok: true, refreshToken: minted.token };
 }
 
 async function handleSealedRefreshTokenGrant(input: {
@@ -130,7 +116,7 @@ async function handleSealedRefreshTokenGrant(input: {
   if (!opened) return invalidGrant(INVALID_REFRESH_TOKEN);
 
   const mismatch = mismatchReason(opened, input.match);
-  if (mismatch !== undefined) return mismatch;
+  if (mismatch !== undefined) return invalidGrant(mismatch);
   if (input.nowMs >= sessionEndMs(opened.firstIssuedAtMs, input.refresh.maxSessionSeconds)) {
     return invalidGrant('Session expired. Log in again.');
   }
@@ -154,7 +140,6 @@ async function handleSealedRefreshTokenGrant(input: {
     {
       config: input.config,
       record: opened,
-      scope: input.match.scope ?? opened.scope,
       refresh: input.refresh,
       nowMs: input.nowMs,
     },
@@ -174,19 +159,14 @@ async function handleSealedRefreshTokenGrant(input: {
         ...opened,
         upstreamRefresh: rotated.refresh_token,
       }),
-      scope: input.match.scope ?? opened.scope,
     },
   };
 }
 
-/**
- * What a refresh request must match. `resource` is already canonical and allowed.
- * `scope`, when set, is the requested narrowing (RFC 6749 §6); it never widens the grant.
- */
+/** What a refresh request must match. `resource` is already canonical and allowed. */
 interface RefreshGrantMatcher {
   resource: string;
   clientId: string;
-  scope?: string;
 }
 
 interface RefreshLifetimePolicy {
@@ -210,41 +190,12 @@ function upstreamFailureDescription(outcome: 'rejected' | 'unknown'): string {
     : 'Upstream refresh outcome is unknown. Log in again.';
 }
 
-/**
- * Validates a requested refresh scope against the original grant.
- * Returns the canonical requested scope, undefined when none was requested,
- * or an `invalid_scope` error when it asks for anything not originally granted.
- */
-function narrowRefreshScope(
-  requested: string | undefined,
-  granted: string | undefined,
-): { ok: false; error: TokenErrorResult } | { ok: true; scope?: string } {
-  if (requested === undefined) return { ok: true };
-  const tokens = scopeTokens(requested);
-  const allowed = new Set(scopeTokens(granted));
-  if (tokens.length === 0 || tokens.some((token) => !allowed.has(token))) {
-    return {
-      ok: false,
-      error: {
-        status: 400,
-        body: {
-          error: 'invalid_scope',
-          error_description: 'Requested scope exceeds the original grant',
-        },
-      },
-    };
-  }
-  return { ok: true, scope: tokens.join(' ') };
-}
-
 export async function handleRefreshTokenGrant(input: {
   config: McpHttpConfig;
   refreshStore?: RefreshStore;
   refreshToken: string;
   resource: string;
   clientId: string;
-  /** Raw requested `scope`, validated against the stored grant before any upstream call. */
-  scope?: string;
   nowMs?: number;
 }): Promise<TokenEndpointResult> {
   const refresh = input.config.oauthRefresh;
@@ -273,7 +224,6 @@ export async function handleRefreshTokenGrant(input: {
     store: input.refreshStore,
     digest,
     record: taken.value.record,
-    scope: match.scope ?? taken.value.record.scope,
     upstreamRefresh: taken.value.upstreamRefresh,
     refresh,
     nowMs,
@@ -281,18 +231,16 @@ export async function handleRefreshTokenGrant(input: {
 }
 
 /**
- * Exact client and resource binding, then scope narrowing. Identical errors for a wrong
- * client and a wrong resource would also be acceptable; distinct ones aid debugging and
- * reveal nothing the caller does not already hold (the token).
+ * Exact client and resource binding. Distinct errors aid debugging and reveal nothing the
+ * caller does not already hold (the token).
  */
 function mismatchReason(
-  record: { clientId: string; resource: string; scope?: string },
+  record: { clientId: string; resource: string },
   match: RefreshGrantMatcher,
-): TokenErrorResult | undefined {
-  if (record.clientId !== match.clientId) return invalidGrant('client_id mismatch');
-  if (record.resource !== match.resource) return invalidGrant('resource mismatch');
-  const narrowed = narrowRefreshScope(match.scope, record.scope);
-  return narrowed.ok ? undefined : narrowed.error;
+): string | undefined {
+  if (record.clientId !== match.clientId) return 'client_id mismatch';
+  if (record.resource !== match.resource) return 'resource mismatch';
+  return undefined;
 }
 
 async function takeUsableRecord(
@@ -329,10 +277,16 @@ async function takeUsableRecord(
       'Session expired. Log in again.',
     );
   }
+  // The handle is already consumed: a wrong client or resource ends the session rather
+  // than handing the token back to whoever presented it.
   const mismatch = mismatchReason(record, match);
   if (mismatch !== undefined) {
-    await ignoreRefreshStoreError(store.release(digest));
-    return stop(mismatch);
+    return revokeAndReject(
+      store,
+      record.familyId,
+      `OAuth refresh ${mismatch}; revoking family ${record.familyId}`,
+      mismatch,
+    );
   }
   return { ok: true, value: { record, upstreamRefresh } };
 }
@@ -359,8 +313,6 @@ async function rotateRefreshGrant(input: {
   store: RefreshStore;
   digest: string;
   record: RefreshStoreRecord;
-  /** Scope for the new access token: the requested narrowing or the original grant. */
-  scope?: string;
   upstreamRefresh: string;
   refresh: OAuthRefreshPolicy;
   nowMs: number;
@@ -394,7 +346,6 @@ async function rotateRefreshGrant(input: {
       token_type: 'Bearer',
       expires_in: minted.expiresIn,
       refresh_token: next.token,
-      scope: input.scope,
     },
   };
 }
@@ -477,7 +428,6 @@ function mintRotatedAccessToken(
       resource: string;
       firstIssuedAtMs: number;
     };
-    scope?: string;
     refresh: RefreshLifetimePolicy;
     nowMs: number;
   },
@@ -488,7 +438,6 @@ function mintRotatedAccessToken(
       lightdashAccessToken: rotated.access_token,
       clientId: input.record.clientId,
       resource: input.record.resource,
-      scope: input.scope,
       expiresAtMs: cappedExpiryMs(
         input.nowMs,
         input.record.firstIssuedAtMs,
@@ -518,7 +467,6 @@ async function storeRotatedHandle(
         {
           clientId: input.record.clientId,
           resource: input.record.resource,
-          scope: input.record.scope,
         },
         input.refresh,
         upstreamRefreshToken,
@@ -540,7 +488,7 @@ async function storeRotatedHandle(
 }
 
 function newRecord(
-  issued: { clientId: string; resource: string; scope?: string },
+  issued: { clientId: string; resource: string },
   refresh: OAuthRefreshPolicy,
   upstreamRefreshToken: string,
   stored: { handleDigest: string; familyId: string; firstIssuedAtMs: number },
@@ -550,7 +498,6 @@ function newRecord(
     firstIssuedAtMs: stored.firstIssuedAtMs,
     clientId: issued.clientId,
     resource: issued.resource,
-    scope: issued.scope,
     encryptedRefreshToken: encryptRefreshToken(
       decodeStoreKey(refresh.key.expose()),
       upstreamRefreshToken,
@@ -558,7 +505,6 @@ function newRecord(
         familyId: stored.familyId,
         clientId: issued.clientId,
         resource: issued.resource,
-        scope: issued.scope,
         firstIssuedAtMs: stored.firstIssuedAtMs,
       }),
     ),

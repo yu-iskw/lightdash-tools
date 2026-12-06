@@ -10,7 +10,6 @@ export interface LightdashTokenResponse {
   /** Validated positive lifetime in whole seconds, when upstream sent one. */
   expires_in?: number;
   refresh_token?: string;
-  scope?: string;
 }
 
 /** Upstream bodies larger than this are treated as malformed and never parsed. */
@@ -73,15 +72,16 @@ function readBoundedString(value: unknown, field: string): string | undefined {
 
 function readExpiresIn(value: unknown): number | undefined {
   if (value === undefined) return undefined;
+  // RFC 6749 §5.1: a whole number of seconds. Fractions are malformed, not rounded.
   if (
     typeof value !== 'number' ||
-    !Number.isFinite(value) ||
-    value <= 0 ||
+    !Number.isSafeInteger(value) ||
+    value < 1 ||
     value > MAX_EXPIRES_IN_SECONDS
   ) {
     throw invalidUpstreamToken('expires_in');
   }
-  return Math.floor(value);
+  return value;
 }
 
 /** Validates an upstream token body. Throws an `unknown`-outcome error for anything malformed. */
@@ -104,7 +104,6 @@ export function parseLightdashTokenResponse(body: unknown): LightdashTokenRespon
     token_type: tokenType,
     expires_in: readExpiresIn(record.expires_in),
     refresh_token: readBoundedString(record.refresh_token, 'refresh_token'),
-    scope: typeof record.scope === 'string' ? record.scope : undefined,
   };
 }
 

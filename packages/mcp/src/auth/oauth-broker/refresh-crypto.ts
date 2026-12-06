@@ -22,7 +22,6 @@ export interface RefreshCipherContext {
   familyId: string;
   clientId: string;
   resource: string;
-  scope?: string;
   firstIssuedAtMs: number;
 }
 
@@ -75,7 +74,6 @@ function additionalData(context: RefreshCipherContext): Buffer {
     context.familyId,
     context.clientId,
     context.resource,
-    context.scope ?? '',
     String(context.firstIssuedAtMs),
   ];
   return Buffer.from(

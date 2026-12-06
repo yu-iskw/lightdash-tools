@@ -2,7 +2,6 @@ import { Firestore } from '@google-cloud/firestore';
 
 import {
   ignoreRefreshStoreError,
-  RefreshFamilyRevokedError,
   RefreshStoreError,
   sessionEndMs,
   withClose,
@@ -17,7 +16,6 @@ export interface RefreshDocument {
   firstIssuedAtMs: number;
   clientId: string;
   resource: string;
-  scope: string | null;
   encryptedRefreshToken: string;
   consumedAtMs: number | null;
 }
@@ -118,7 +116,7 @@ class FirestoreRefreshStore implements RefreshStore {
     await this.failAsStore(async () => {
       await this.documents.runTransaction(async (tx) => {
         const revoked = await tx.get(revokedDocId(record.familyId));
-        if (revoked) throw new RefreshFamilyRevokedError();
+        if (revoked) throw new RefreshStoreError('Refresh family is revoked');
         await tx.set(handleDigest, toDocument(record, null));
       });
     });
@@ -203,7 +201,6 @@ function tombstone(familyId: string): RefreshDocument {
     firstIssuedAtMs: Date.now(),
     clientId: '',
     resource: '',
-    scope: null,
     encryptedRefreshToken: '',
     consumedAtMs: null,
   };
@@ -215,7 +212,6 @@ function toDocument(record: RefreshStoreRecord, consumedAtMs: number | null): Re
     firstIssuedAtMs: record.firstIssuedAtMs,
     clientId: record.clientId,
     resource: record.resource,
-    scope: record.scope ?? null,
     encryptedRefreshToken: record.encryptedRefreshToken,
     consumedAtMs,
   };
@@ -227,7 +223,6 @@ function toRecord(doc: RefreshDocument): RefreshStoreRecord {
     firstIssuedAtMs: doc.firstIssuedAtMs,
     clientId: doc.clientId,
     resource: doc.resource,
-    scope: doc.scope ?? undefined,
     encryptedRefreshToken: doc.encryptedRefreshToken,
   };
 }
@@ -252,7 +247,6 @@ function isRefreshDocument(value: unknown): value is RefreshDocument {
     Number.isSafeInteger(doc.firstIssuedAtMs) &&
     typeof doc.clientId === 'string' &&
     typeof doc.resource === 'string' &&
-    (doc.scope === null || typeof doc.scope === 'string') &&
     typeof doc.encryptedRefreshToken === 'string' &&
     isOptionalTimestamp(doc.consumedAtMs)
   );

@@ -17,8 +17,6 @@ export interface McpAccessTokenPayload {
   clientId: string;
   /** Exact RFC 8707 MCP protected-resource URI this token is valid for. */
   resource: string;
-  /** MCP authorization scope, not the downstream Lightdash token scope. */
-  scope?: string;
   /** Unix timestamp in seconds. */
   iat: number;
   /** Unix timestamp in seconds. */
@@ -46,10 +44,6 @@ function isNonEmptyString(value: unknown): value is string {
   return typeof value === 'string' && value.length > 0;
 }
 
-function isOptionalString(value: unknown): value is string | undefined {
-  return value === undefined || typeof value === 'string';
-}
-
 function isSafeInteger(value: unknown): value is number {
   return typeof value === 'number' && Number.isSafeInteger(value);
 }
@@ -62,7 +56,6 @@ function isPayload(value: unknown): value is McpAccessTokenPayload {
     isNonEmptyString(record.lightdashAccessToken) &&
     isNonEmptyString(record.clientId) &&
     isNonEmptyString(record.resource) &&
-    isOptionalString(record.scope) &&
     isSafeInteger(record.iat) &&
     isSafeInteger(record.exp)
   );
@@ -74,7 +67,6 @@ export function mintMcpAccessToken(
     lightdashAccessToken: string;
     clientId: string;
     resource: string;
-    scope?: string;
     expiresAtMs: number;
   },
   nowMs = Date.now(),
@@ -91,7 +83,6 @@ export function mintMcpAccessToken(
     lightdashAccessToken: input.lightdashAccessToken,
     clientId: input.clientId,
     resource: input.resource,
-    scope: input.scope,
     iat: nowSeconds,
     exp,
   };

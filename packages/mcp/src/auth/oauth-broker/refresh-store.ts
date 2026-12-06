@@ -16,21 +16,12 @@ export class RefreshStoreError extends Error {
   }
 }
 
-/** `put` into a family that was revoked (tombstoned); never retryable. */
-export class RefreshFamilyRevokedError extends RefreshStoreError {
-  constructor() {
-    super('Refresh family is revoked');
-    this.name = 'RefreshFamilyRevokedError';
-  }
-}
-
 /** Fields stored next to the encrypted upstream refresh token. */
 export interface RefreshStoreRecord {
   familyId: string;
   firstIssuedAtMs: number;
   clientId: string;
   resource: string;
-  scope?: string;
   encryptedRefreshToken: string;
 }
 
@@ -107,7 +98,7 @@ export class InMemoryRefreshStore implements RefreshStore {
   async put(handleDigest: string, record: RefreshStoreRecord): Promise<void> {
     await this.exclusive(() => {
       if (this.revoked.has(record.familyId)) {
-        throw new RefreshFamilyRevokedError();
+        throw new RefreshStoreError('Refresh family is revoked');
       }
       this.rows.set(handleDigest, { record: cloneRecord(record), consumed: false });
     });

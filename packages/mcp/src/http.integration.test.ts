@@ -12,7 +12,6 @@ import {
   OPAQUE_TOKEN_A,
   TOKEN_A,
   TOKEN_B,
-  TOKEN_READ_ONLY,
   baseOAuthConfig,
   brokerAccessToken,
   listen,
@@ -354,28 +353,6 @@ describe('MCP HTTP OAuth integration (continued)', () => {
     expect(response.headers.get('mcp-session-id')).toBeFalsy();
     expect(mockLightdash.authorizationHeaders).toContain(`Bearer ${OPAQUE_TOKEN_A}`);
     expect(mockLightdash.authorizationHeaders).not.toContain(`Bearer ${mcpToken}`);
-  });
-
-  it('accepts an MCP token carrying mcp:read scope on initialize', async () => {
-    const mcpToken = brokerAccessToken(mcpServer.baseUrl, TOKEN_READ_ONLY, { scope: 'mcp:read' });
-    const response = await postMcp(mcpServer.baseUrl, INITIALIZE_BODY, {
-      token: mcpToken,
-    });
-
-    expect(response.status).toBe(200);
-    expect(mockLightdash.authorizationHeaders).toContain(`Bearer ${TOKEN_READ_ONLY}`);
-  });
-
-  it('accepts an MCP token carrying mcp:read mcp:write scope on initialize', async () => {
-    const mcpToken = brokerAccessToken(mcpServer.baseUrl, TOKEN_A, {
-      scope: 'mcp:read mcp:write',
-    });
-    const response = await postMcp(mcpServer.baseUrl, INITIALIZE_BODY, {
-      token: mcpToken,
-    });
-
-    expect(response.status).toBe(200);
-    expect(mockLightdash.authorizationHeaders).toContain(`Bearer ${TOKEN_A}`);
   });
 
   it('forwards only the decrypted downstream bearer to Lightdash', async () => {

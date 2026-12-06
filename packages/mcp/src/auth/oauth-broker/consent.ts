@@ -5,8 +5,8 @@
  * value is HTML-escaped. Two distinct cookie families exist:
  * - `__Host-ldmcp-consent-<tag>` is set with the page and proves the approving POST came
  *   from the browser that loaded it. It cannot satisfy callback validation.
- * - `__Host-ldmcp-auth-<tag>` is set only after approval (or when consent is skipped by
- *   policy) and binds the Lightdash callback to that browser.
+ * - `__Host-ldmcp-auth-<tag>` is set only after approval and binds the Lightdash callback
+ *   to that browser.
  * `<tag>` is derived from the flow's own random id, so concurrent tabs do not overwrite
  * each other's cookies.
  */
@@ -122,7 +122,6 @@ export interface ConsentPageInput {
   redirectUri: string;
   lightdashUrl: string;
   resource: string;
-  scope?: string;
   /** Present when refresh is enabled: absolute session cap in seconds. */
   maxSessionSeconds?: number;
 }
@@ -153,7 +152,6 @@ export function renderConsentPage(input: ConsentPageInput, nonce: string): strin
   const clientLine = name
     ? `<strong>${escapeHtml(name)}</strong> <span class="tag ok">registered by your administrator</span>`
     : '<strong>An unverified application</strong> <span class="tag warn">self-registered; its name cannot be verified</span>';
-  const scopeLine = input.scope ? `Broker scope: <code>${escapeHtml(input.scope)}</code>. ` : '';
   return `<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -182,7 +180,7 @@ button[value=approve]{background:#1f6feb;color:#fff;border-color:#1f6feb}
 <dt>MCP endpoint</dt>
 <dd><code>${escapeHtml(input.resource)}</code></dd>
 <dt>Permissions</dt>
-<dd>${scopeLine}The application acts as you, with your own Lightdash permissions. This server does not narrow them further.</dd>
+<dd>The application acts as you, with your own Lightdash permissions. This server does not narrow them further.</dd>
 <dt>Session</dt>
 <dd>${escapeHtml(describeSession(input.maxSessionSeconds))}</dd>
 </dl>

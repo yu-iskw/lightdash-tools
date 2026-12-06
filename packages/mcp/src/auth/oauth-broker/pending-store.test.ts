@@ -31,42 +31,27 @@ describe('InMemoryOAuthBrokerStore', () => {
     expect((await store.takePending(pending!.brokerState, () => true)).status).toBe('missing');
   });
 
-  it('issueCode / takeCode is single-use and carries MCP resource/scope', async () => {
+  it('issueCode / takeCode is single-use and carries the MCP resource', async () => {
     const store = new InMemoryOAuthBrokerStore();
-    const pending = await store.createPending({ ...pendingInput(), scope: 'mcp:read' });
+    const pending = await store.createPending(pendingInput());
     const issued = await store.issueCode(pending!, { accessToken: 'tok' });
     expect(issued?.accessToken).toBe('tok');
     expect(issued?.resource).toBe(RESOURCE);
-    expect(issued?.scope).toBe('mcp:read');
     const taken = await store.takeCode(issued!.code, () => true);
     expect(taken.status === 'ok' && taken.value.clientId).toBe('c1');
-    expect((await store.takeCode(issued!.code, () => true)).status).toBe('replayed');
+    expect((await store.takeCode(issued!.code, () => true)).status).toBe('missing');
   });
 
-  it('does not substitute a downstream token scope for the MCP scope', async () => {
-    const store = new InMemoryOAuthBrokerStore();
-    const pending = await store.createPending({ ...pendingInput(), scope: 'mcp:write' });
-    const issued = await store.issueCode(pending!, { accessToken: 'tok' });
-    expect(issued?.scope).toBe('mcp:write');
-  });
-
-  it('takeCode leaves a rejected code redeemable and marks a redeemed one as replayed', async () => {
+  it('takeCode leaves a rejected code redeemable', async () => {
     const store = new InMemoryOAuthBrokerStore({ codeTtlMs: 60_000 });
     const pending = await store.createPending(pendingInput());
     const issued = await store.issueCode(pending!, { accessToken: 'tok' });
     expect((await store.takeCode(issued!.code, () => false)).status).toBe('rejected');
     expect((await store.getCode(issued!.code))?.accessToken).toBe('tok');
-
-    // The family id is recorded at take time, before the refresh record is written.
-    expect((await store.takeCode(issued!.code, () => true, 'family-1')).status).toBe('ok');
-    expect(await store.getCode(issued!.code)).toBeUndefined();
-    expect(await store.takeCode(issued!.code, () => true)).toEqual({
-      status: 'replayed',
-      familyId: 'family-1',
-    });
+    expect((await store.takeCode(issued!.code, () => true)).status).toBe('ok');
   });
 
-  it('expires codes and replay markers at the code TTL boundary', async () => {
+  it('expires codes at the code TTL boundary', async () => {
     let now = 1_000_000;
     const spy = vi.spyOn(Date, 'now').mockImplementation(() => now);
     const store = new InMemoryOAuthBrokerStore({ codeTtlMs: 1_000 });

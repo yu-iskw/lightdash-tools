@@ -1,7 +1,6 @@
 import Redis from 'ioredis';
 
 import {
-  RefreshFamilyRevokedError,
   RefreshStoreError,
   sessionEndMs,
   storeErrorCode,
@@ -22,7 +21,6 @@ interface RedisPayload {
   firstIssuedAtMs: number;
   clientId: string;
   resource: string;
-  scope: string | null;
   encryptedRefreshToken: string;
   consumed: boolean;
 }
@@ -112,7 +110,7 @@ class RedisRefreshStore implements RefreshStore {
         const revoked = await this.client.get(revokedKey);
         if (revoked !== null) {
           await this.unwatch();
-          throw new RefreshFamilyRevokedError();
+          throw new RefreshStoreError('Refresh family is revoked');
         }
         const multi = this.client.multi();
         multi.set(key, JSON.stringify(toPayload(record, false)), ttl);
@@ -363,7 +361,6 @@ function toPayload(record: RefreshStoreRecord, consumed: boolean): RedisPayload 
     firstIssuedAtMs: record.firstIssuedAtMs,
     clientId: record.clientId,
     resource: record.resource,
-    scope: record.scope ?? null,
     encryptedRefreshToken: record.encryptedRefreshToken,
     consumed,
   };
@@ -375,7 +372,6 @@ function toRecord(payload: RedisPayload): RefreshStoreRecord {
     firstIssuedAtMs: payload.firstIssuedAtMs,
     clientId: payload.clientId,
     resource: payload.resource,
-    scope: payload.scope ?? undefined,
     encryptedRefreshToken: payload.encryptedRefreshToken,
   };
 }
@@ -402,7 +398,6 @@ function isPayload(value: unknown): value is RedisPayload {
     Number.isSafeInteger(record.firstIssuedAtMs) &&
     typeof record.clientId === 'string' &&
     typeof record.resource === 'string' &&
-    (record.scope === null || typeof record.scope === 'string') &&
     typeof record.encryptedRefreshToken === 'string' &&
     typeof record.consumed === 'boolean'
   );

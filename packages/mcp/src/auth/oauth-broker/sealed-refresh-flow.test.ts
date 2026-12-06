@@ -15,8 +15,9 @@ import {
   completeCallback,
   mockReq,
   mockRes,
-  upstreamResponse,
+  registerReq,
   type MockResponse,
+  upstreamResponse,
 } from './test-broker-flow.js';
 
 import type { McpHttpConfig } from '../../config/load-mcp-config.js';
@@ -53,11 +54,7 @@ async function issueTokens(upstreamRefresh = 'ld-refresh-1'): Promise<{
   const challenge = createHash('sha256').update(verifier).digest('base64url');
 
   const registerRes = mockRes();
-  await broker.handle(
-    mockReq('POST', '/oauth/register', `redirect_uris=${encodeURIComponent(redirectUri)}`),
-    registerRes,
-    '/oauth/register',
-  );
+  await broker.handle(registerReq(redirectUri), registerRes, '/oauth/register');
   const clientId = (registerRes.body as { client_id: string }).client_id;
 
   const authorized = await authorizeAndApprove(
@@ -214,6 +211,26 @@ describe('sealed oauth refresh flow', () => {
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
+  it('does not revoke a sealed token on invalid_grant: it has no server-side state', async () => {
+    const issued = await issueTokens();
+    const fetchMock = vi.fn().mockImplementation(async () =>
+      upstreamResponse({
+        access_token: 'ld-access-2',
+        refresh_token: 'ld-refresh-2',
+        expires_in: 3600,
+        token_type: 'Bearer',
+      }),
+    );
+    vi.stubGlobal('fetch', fetchMock);
+
+    const wrongClient = await refresh(issued.config, issued.refreshToken, 'someone-else');
+    expect(wrongClient.body).toMatchObject({ error: 'invalid_grant' });
+    // Unlike a store handle, the same sealed token still refreshes for its own client.
+    const owner = await refresh(issued.config, issued.refreshToken, issued.clientId);
+    expect(owner.statusCode).toBe(200);
+    expect(fetchMock).toHaveBeenCalledOnce();
+  });
+
   it('retries only when Lightdash provably never received the request', async () => {
     const issued = await issueTokens();
     const fetchMock = vi
@@ -278,7 +295,7 @@ describe('sealed oauth refresh flow', () => {
     });
   });
 
-  it('requires client_id and resource and never widens scope, before calling Lightdash', async () => {
+  it('requires client_id and resource, before calling Lightdash', async () => {
     const issued = await issueTokens();
     const fetchMock = vi.fn();
     vi.stubGlobal('fetch', fetchMock);
@@ -324,12 +341,6 @@ describe('sealed oauth refresh flow', () => {
       error: 'invalid_grant',
       error_description: 'resource mismatch',
     });
-
-    const widened = await refresh(issued.config, issued.refreshToken, issued.clientId, {
-      scope: 'mcp:write',
-    });
-    expect(widened.statusCode).toBe(400);
-    expect(widened.body).toMatchObject({ error: 'invalid_scope' });
 
     const duplicated = mockRes();
     await brokerFor(issued.config).handle(

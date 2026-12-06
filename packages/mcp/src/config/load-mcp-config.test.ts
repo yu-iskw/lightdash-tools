@@ -23,7 +23,6 @@ import {
   ENV_LIGHTDASH_TOOLS_MCP_MAX_SESSION_SECONDS,
   ENV_LIGHTDASH_TOOLS_OAUTH_ACCESS_MAX_SECONDS,
   ENV_LIGHTDASH_TOOLS_OAUTH_ALLOW_EXPERIMENTAL_SEALED,
-  ENV_LIGHTDASH_TOOLS_OAUTH_CONSENT,
   ENV_LIGHTDASH_TOOLS_OAUTH_DYNAMIC_REGISTRATION,
   ENV_LIGHTDASH_TOOLS_OAUTH_CLIENT_ID,
   ENV_LIGHTDASH_TOOLS_OAUTH_CLIENT_SECRET,
@@ -487,29 +486,18 @@ describe('loadMcpHttpConfig', () => {
     expect(() => loadMcpHttpConfig()).toThrow('from 1 to 7776000');
   });
 
-  it('defaults to open registration with mandatory consent', () => {
+  it('defaults to open registration with no managed clients', () => {
     setOAuthCreds();
     expect(loadMcpHttpConfig().oauthClientPolicy).toEqual({
       dynamicRegistration: true,
-      consent: 'required',
       managedClients: [],
     });
-  });
-
-  it('refuses to skip consent while dynamic registration is enabled', () => {
-    setOAuthCreds();
-    process.env[ENV_LIGHTDASH_TOOLS_OAUTH_CONSENT] = 'skip';
-    expect(() => loadMcpHttpConfig()).toThrow(
-      `${ENV_LIGHTDASH_TOOLS_OAUTH_DYNAMIC_REGISTRATION}=false`,
-    );
-    process.env[ENV_LIGHTDASH_TOOLS_OAUTH_CONSENT] = 'sometimes';
-    expect(() => loadMcpHttpConfig()).toThrow('required or skip');
   });
 
   it('rejects client policy settings outside OAuth mode', () => {
     process.env.LIGHTDASH_URL = 'https://app.lightdash.cloud';
     process.env[ENV_LIGHTDASH_TOOLS_MCP_SHARED_KEY] = 'shared';
-    process.env[ENV_LIGHTDASH_TOOLS_OAUTH_CONSENT] = 'required';
+    process.env[ENV_LIGHTDASH_TOOLS_OAUTH_DYNAMIC_REGISTRATION] = 'true';
     expect(() => loadMcpHttpConfig()).toThrow('requires hosted OAuth credentials');
   });
 

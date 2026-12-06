@@ -1,9 +1,9 @@
 /**
- * Strict OAuth request parameter handling (RFC §5.1).
+ * Strict OAuth request body handling (RFC §5.1).
  *
- * Form encoding is primary. JSON bodies stay accepted for existing clients but follow the
- * same rules: a singleton parameter that appears twice, or as a JSON array, is rejected
- * before any state is touched, so `params.get()` can never silently pick one of them.
+ * Token and consent requests are form-encoded only (RFC 6749 §4.1.3). A singleton parameter
+ * that appears twice is rejected before any state is touched, so `params.get()` can never
+ * silently pick one of them. Client registration is JSON only (RFC 7591 §3.1).
  */
 
 import { parseJsonBody, readBody } from '../../transports/http-body.js';
@@ -17,7 +17,6 @@ const SINGLETON_PARAMS = [
   'client_id',
   'client_secret',
   'refresh_token',
-  'scope',
   'resource',
   'code',
   'redirect_uri',
@@ -30,17 +29,10 @@ const SINGLETON_PARAMS = [
   'token_type_hint',
   'consent_id',
   'decision',
-  'client_name',
 ] as const;
-
-const SINGLETON_SET: ReadonlySet<string> = new Set(SINGLETON_PARAMS);
 
 /** Longest single parameter value accepted (tokens are well under this). */
 const MAX_PARAM_LENGTH = 16 * 1024;
-
-/** RFC 6749 §3.3 scope-token characters. */
-const SCOPE_TOKEN_RE = /^[\x21\x23-\x5B\x5D-\x7E]+$/;
-const MAX_SCOPE_LENGTH = 1024;
 
 /** Name of the first duplicated singleton or oversized parameter, else undefined. */
 export function findInvalidParam(params: URLSearchParams): string | undefined {
@@ -53,77 +45,13 @@ export function findInvalidParam(params: URLSearchParams): string | undefined {
   return undefined;
 }
 
-/** True for a syntactically valid OAuth `scope` value. */
-export function isValidScopeSyntax(scope: string): boolean {
-  // Single spaces only: an empty token means a leading, trailing or doubled space.
-  return (
-    scope.length <= MAX_SCOPE_LENGTH &&
-    scope.split(' ').every((token) => SCOPE_TOKEN_RE.test(token))
-  );
-}
-
-/**
- * Grants the broker scopes policy allows: the requested tokens that appear in
- * `supported`. Unknown tokens are dropped (RFC 6749 §3.3 lets the AS ignore them) and the
- * token response then reports the scope actually issued. Returns undefined when none remain.
- */
-export function grantBrokerScope(
-  requested: string | undefined,
-  supported: readonly string[],
-): string | undefined {
-  const allowed = new Set(supported);
-  const granted = scopeTokens(requested).filter((token) => allowed.has(token));
-  return granted.length > 0 ? granted.join(' ') : undefined;
-}
-
-/** Scope tokens of a syntactically valid `scope`, unique and sorted. */
-export function scopeTokens(scope: string | undefined): string[] {
-  return scope ? [...new Set(scope.split(' '))].sort() : [];
-}
-
-function appendJsonValueToParams(params: URLSearchParams, key: string, value: unknown): void {
-  if (typeof value === 'string') {
-    params.append(key, value);
-    return;
-  }
-  if (typeof value === 'number' || typeof value === 'boolean') {
-    params.append(key, String(value));
-    return;
-  }
-  if (!Array.isArray(value)) return;
-  for (const item of value) {
-    if (typeof item === 'string') params.append(key, item);
-  }
-}
-
 function invalidRequest(res: ServerResponse, description: string): undefined {
   sendJson(res, 400, { error: 'invalid_request', error_description: description });
   return undefined;
 }
 
-function jsonParams(res: ServerResponse, rawBuf: Buffer): URLSearchParams | undefined {
-  let parsed: unknown;
-  try {
-    parsed = parseJsonBody(rawBuf);
-  } catch {
-    return invalidRequest(res, 'Invalid JSON body');
-  }
-  if (parsed === undefined) return new URLSearchParams();
-  if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
-    return invalidRequest(res, 'Invalid JSON body');
-  }
-  const params = new URLSearchParams();
-  for (const [key, value] of Object.entries(parsed as Record<string, unknown>)) {
-    if (Array.isArray(value) && SINGLETON_SET.has(key)) {
-      return invalidRequest(res, `Parameter ${key} must be a single value`);
-    }
-    appendJsonValueToParams(params, key, value);
-  }
-  return params;
-}
-
 /**
- * Reads a form (or JSON) OAuth request body and rejects duplicate singleton parameters.
+ * Reads a form-encoded OAuth request body and rejects duplicate singleton parameters.
  * Sends the error response itself and returns undefined on failure.
  */
 export async function readOAuthParams(
@@ -134,18 +62,43 @@ export async function readOAuthParams(
   const rawBuf = await readBody(req, res, maxBodyBytes);
   if (rawBuf === undefined) return undefined;
 
-  const contentType = req.headers['content-type'] ?? '';
-  const params =
-    rawBuf.length === 0
-      ? new URLSearchParams()
-      : contentType.includes('application/json')
-        ? jsonParams(res, rawBuf)
-        : new URLSearchParams(rawBuf.toString('utf8'));
-  if (!params) return undefined;
-
+  if (mediaType(req) !== 'application/x-www-form-urlencoded') {
+    return invalidRequest(res, 'Content-Type must be application/x-www-form-urlencoded');
+  }
+  const params = new URLSearchParams(rawBuf.toString('utf8'));
   const invalid = findInvalidParam(params);
   if (invalid !== undefined) {
     return invalidRequest(res, `Parameter ${invalid} is repeated or too long`);
   }
   return params;
+}
+
+/**
+ * Reads a JSON object body (client registration). Sends the error response itself and
+ * returns undefined on failure.
+ */
+export async function readJsonObject(
+  req: IncomingMessage,
+  res: ServerResponse,
+  maxBodyBytes: number,
+): Promise<Record<string, unknown> | undefined> {
+  const rawBuf = await readBody(req, res, maxBodyBytes);
+  if (rawBuf === undefined) return undefined;
+  if (mediaType(req) !== 'application/json') {
+    return invalidRequest(res, 'Content-Type must be application/json');
+  }
+  let parsed: unknown;
+  try {
+    parsed = parseJsonBody(rawBuf);
+  } catch {
+    return invalidRequest(res, 'Invalid JSON body');
+  }
+  if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
+    return invalidRequest(res, 'Body must be a JSON object');
+  }
+  return parsed as Record<string, unknown>;
+}
+
+function mediaType(req: IncomingMessage): string {
+  return (req.headers['content-type'] ?? '').split(';')[0]!.trim().toLowerCase();
 }

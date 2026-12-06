@@ -69,15 +69,14 @@ npx @lightdash-tools/mcp http
 
 ## Consent and client policy
 
-By default anyone can register a client (DCR), and the broker shows its own approval page before it redirects to Lightdash. Lightdash's consent screen names this server's static OAuth app, not the MCP client that will get the token, so without the broker page an attacker could register a client and send a signed-in user a link that silently hands them a code (confused deputy). The page is not an extra login: users approve once, then sign in to Lightdash as usual. Details: [ADR-0040](../adr/0040-mcp-oauth-broker-consent-policy-and-fail-closed-refresh.md).
+By default anyone can register a client (DCR). The broker always shows its own approval page before it redirects to Lightdash. Lightdash's consent screen names this server's static OAuth app, not the MCP client that will get the token, so without the broker page an attacker could register a client and send a signed-in user a link that silently hands them a code (confused deputy). The page is not an extra login: users approve once, then sign in to Lightdash as usual. Details: [ADR-0040](../adr/0040-mcp-oauth-broker-consent-policy-and-fail-closed-refresh.md).
 
-| Variable                                     | Default    | Meaning                                                                                      |
-| :------------------------------------------- | :--------- | :------------------------------------------------------------------------------------------- |
-| `LIGHTDASH_TOOLS_OAUTH_CONSENT`              | `required` | `required` or `skip`. `skip` is refused at startup while dynamic registration is on.         |
-| `LIGHTDASH_TOOLS_OAUTH_DYNAMIC_REGISTRATION` | `true`     | `false` turns off `/oauth/register` (404) and removes `registration_endpoint` from metadata. |
-| `LIGHTDASH_TOOLS_OAUTH_MANAGED_CLIENTS_FILE` | unset      | JSON file of operator-registered public clients. Required when dynamic registration is off.  |
+| Variable                                     | Default | Meaning                                                                                      |
+| :------------------------------------------- | :------ | :------------------------------------------------------------------------------------------- |
+| `LIGHTDASH_TOOLS_OAUTH_DYNAMIC_REGISTRATION` | `true`  | `false` turns off `/oauth/register` (404) and removes `registration_endpoint` from metadata. |
+| `LIGHTDASH_TOOLS_OAUTH_MANAGED_CLIENTS_FILE` | unset   | JSON file of operator-registered public clients. Required when dynamic registration is off.  |
 
-To skip the page, register the clients you trust and close registration:
+To allow only clients you trust, register them and close registration:
 
 ```json
 {
@@ -94,12 +93,13 @@ To skip the page, register the clients you trust and close registration:
 ```bash
 export LIGHTDASH_TOOLS_OAUTH_MANAGED_CLIENTS_FILE="/etc/lightdash-mcp/clients.json"
 export LIGHTDASH_TOOLS_OAUTH_DYNAMIC_REGISTRATION="false"
-export LIGHTDASH_TOOLS_OAUTH_CONSENT="skip"
 ```
 
-For a managed `http://127.0.0.1` or `http://[::1]` redirect the port may vary (RFC 8252 §7.3); scheme, host, path and query must match. `localhost` must match exactly. Managed clients still show the page, with the verified name, when consent stays `required`.
+For a managed `http://127.0.0.1` or `http://[::1]` redirect the port may vary (RFC 8252 §7.3); scheme, host, path and query must match. `localhost` must match exactly. Managed clients still see the page, with the operator-verified name. Dynamic clients are labelled unverified, and their self-declared names are not shown.
 
 The page needs cookies (`__Host-ldmcp-consent-*`, `__Host-ldmcp-auth-*`) and must be served over HTTPS at `LIGHTDASH_TOOLS_MCP_PUBLIC_URL`. Approve and finish the Lightdash sign-in in the same browser. Every client redirect carries RFC 9207 `iss`.
+
+Request bodies follow each protocol: `/oauth/token` and the consent POST accept only `application/x-www-form-urlencoded` (RFC 6749), and `/oauth/register` accepts only `application/json` (RFC 7591). Any other body is `400 invalid_request`. The broker grants no OAuth scopes: a client's `scope` parameter is ignored, and tokens and token responses carry no `scope`. Authorization is Lightdash RBAC plus the profile tool surface. Custom-scheme redirect URIs such as `cursor://` are accepted for native apps (RFC 8252 §7.1); `javascript:`, `data:`, `vbscript:`, `file:` and `blob:` are refused, and the consent page shows the exact redirect URI.
 
 ## Optional refresh
 
@@ -117,9 +117,9 @@ export LIGHTDASH_TOOLS_OAUTH_ALLOW_EXPERIMENTAL_SEALED="true" # required: sealed
 export LIGHTDASH_TOOLS_MCP_MAX_SESSION_SECONDS="604800" # required; at most 7 days in sealed mode
 ```
 
-A rotated sealed token is not single-use on this server. Lightdash rejects a reused upstream refresh token. For a plain OAuth client that rejection does not revoke the rotated token, so a stolen copy can keep the session until the cap. Use a short cap unless you have confirmed family revocation. Rotating the OAuth client secret ends sealed sessions. Details: [ADR-0038](../adr/0038-mcp-oauth-sealed-refresh-without-a-store.md).
+A rotated sealed token is not single-use on this server, and `invalid_grant` does not revoke it: a sealed token has no server-side state to revoke. A refresh with the wrong `client_id` or `resource` is refused, and the same token still works for its own client. Lightdash rejects a reused upstream refresh token. For a plain OAuth client that rejection does not revoke the rotated token, so a stolen copy can keep the session until the cap. Use a short cap unless you have confirmed family revocation. Rotating the OAuth client secret ends sealed sessions. Details: [ADR-0038](../adr/0038-mcp-oauth-sealed-refresh-without-a-store.md).
 
-Refresh fails closed. If the request to Lightdash provably never left (DNS failure, connection refused), the client gets `503 temporarily_unavailable` and keeps its refresh token. Any other failure, including a 5xx or a timeout after connecting, ends the session with `invalid_grant`, because Lightdash may already have rotated the upstream token. Refresh requests must send `client_id` and `resource`, and cannot widen scope. Access tokens last at most `LIGHTDASH_TOOLS_OAUTH_ACCESS_MAX_SECONDS` (default `900`, range 60–3600).
+Refresh fails closed. If the request to Lightdash provably never left (DNS failure, connection refused), the client gets `503 temporarily_unavailable` and keeps its refresh token. Any other failure, including a 5xx or a timeout after connecting, ends the session with `invalid_grant`, because Lightdash may already have rotated the upstream token. Refresh requests must send `client_id` and `resource`. Access tokens last at most `LIGHTDASH_TOOLS_OAUTH_ACCESS_MAX_SECONDS` (default `900`, range 60–3600).
 
 ### Store mode
 
@@ -129,9 +129,9 @@ One family, one rotation:
 
 Blue is a usable session, including after the access token expires. Yellow means the absolute session cap has passed and the handle is still stored. Purple is a refresh in flight. Teal is the one new handle after Lightdash rotates. Pink means stop: the handle was deleted, or the family was revoked.
 
-A store outage or a wrong `resource` leaves the client signed in, so those steps are not separate arrows. Presenting the same handle again, or refreshing after the session cap, revokes the family. A stored row that does not authenticate is deleted and does not revoke anyone else's family. A crash, an upstream rejection, or a failed store of the rotated token deletes the held handle and requires a new sign-in. Lightdash being down releases the handle.
+A store outage leaves the client signed in, so it is not a separate arrow. Presenting the same handle again, presenting it with the wrong `client_id` or `resource`, or refreshing after the session cap revokes the family. A request missing `client_id` or `resource` is rejected before the handle is touched. A stored row that does not authenticate is deleted and does not revoke anyone else's family. A crash, an upstream rejection, or a failed store of the rotated token deletes the held handle and requires a new sign-in. Lightdash being down releases the handle.
 
-Postgres, Redis, or Firestore keep single-use handles. Replaying a consumed handle revokes that MCP family ([ADR-0037](../adr/0037-mcp-oauth-optional-refresh-with-pluggable-store.md)).
+Postgres, Redis, or Firestore keep single-use handles. Replaying a consumed handle revokes that MCP family. A replayed authorization code is only rejected (`invalid_grant`); it does not revoke the session the first redemption started ([ADR-0037](../adr/0037-mcp-oauth-optional-refresh-with-pluggable-store.md)).
 
 ```bash
 export LIGHTDASH_TOOLS_OAUTH_STORE="firestore" # postgres | redis | firestore
@@ -248,7 +248,7 @@ After deploying the dual-leg broker, re-run the client OAuth login so cached raw
 | `LIGHTDASH_TOOLS_MCP_HTTP_PORT`       | Default `3100`; if unset, platform `PORT` (e.g. Cloud Run), else `3100`   |
 | `LIGHTDASH_TOOLS_MCP_PROFILES`        | Optional HTTP mount allowlist (comma-separated profile ids; unset = all)  |
 
-OAuth policy and refresh variables (`LIGHTDASH_TOOLS_OAUTH_CONSENT`, `LIGHTDASH_TOOLS_OAUTH_DYNAMIC_REGISTRATION`, `LIGHTDASH_TOOLS_OAUTH_MANAGED_CLIENTS_FILE`, `LIGHTDASH_TOOLS_OAUTH_STORE`, `LIGHTDASH_TOOLS_OAUTH_ALLOW_EXPERIMENTAL_SEALED`, `LIGHTDASH_TOOLS_OAUTH_ACCESS_MAX_SECONDS`, `LIGHTDASH_TOOLS_MCP_MAX_SESSION_SECONDS`) are described in [Consent and client policy](#consent-and-client-policy) and [Optional refresh](#optional-refresh).
+OAuth policy and refresh variables (`LIGHTDASH_TOOLS_OAUTH_DYNAMIC_REGISTRATION`, `LIGHTDASH_TOOLS_OAUTH_MANAGED_CLIENTS_FILE`, `LIGHTDASH_TOOLS_OAUTH_STORE`, `LIGHTDASH_TOOLS_OAUTH_ALLOW_EXPERIMENTAL_SEALED`, `LIGHTDASH_TOOLS_OAUTH_ACCESS_MAX_SECONDS`, `LIGHTDASH_TOOLS_MCP_MAX_SESSION_SECONDS`) are described in [Consent and client policy](#consent-and-client-policy) and [Optional refresh](#optional-refresh).
 
 **Rejected at startup** (removed): `LIGHTDASH_TOOLS_MCP_AUTH_MODE`, `EXPERIMENTAL_IDENTITY_OAUTH`, `DANGEROUSLY_*`, `ALLOW_INSECURE_PUBLIC_URL`, `LIGHTDASH_TOOLS_MCP_INSECURE_DEV`, `LIGHTDASH_TOOLS_MCP_PATH`.
 
@@ -258,7 +258,7 @@ CLI-only (ignored for MCP auth): `LIGHTDASH_TOOLS_SAFETY_MODE`, `DRY_RUN`. Share
 
 | Path                                      | Purpose                                                                                                    |
 | :---------------------------------------- | :--------------------------------------------------------------------------------------------------------- |
-| `/oauth/authorize`                        | GET: validate, show the consent page (or redirect to Lightdash when consent is `skip`). POST: approve/deny |
+| `/oauth/authorize`                        | GET: validate and show the consent page. POST: approve/deny                                                |
 | `/oauth/callback`                         | Lightdash redirect; exchange code with client secret                                                       |
 | `/oauth/token`                            | PKCE + same `resource`; mint `ldmcp1.*` MCP access token                                                   |
 | `/oauth/register`                         | Thin DCR stub (public client); 404 when dynamic registration is off                                        |

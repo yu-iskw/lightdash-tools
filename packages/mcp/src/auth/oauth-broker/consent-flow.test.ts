@@ -14,10 +14,11 @@ import {
   cookieHeaderFrom,
   mockReq,
   mockRes,
+  registerReq,
   setCookies,
   TEST_ISSUER_ORIGIN,
-  upstreamResponse,
   type MockResponse,
+  upstreamResponse,
 } from './test-broker-flow.js';
 
 import type { McpHttpConfig } from '../../config/load-mcp-config.js';
@@ -39,9 +40,8 @@ function config(policy?: OAuthClientPolicy): McpHttpConfig {
   });
 }
 
-const MANAGED_SKIP: OAuthClientPolicy = {
+const MANAGED_ONLY: OAuthClientPolicy = {
   dynamicRegistration: false,
-  consent: 'skip',
   managedClients: [
     { clientId: 'claude-code', clientName: 'Claude Code', redirectUris: [LOOPBACK] },
   ],
@@ -58,11 +58,7 @@ function authorizeUrl(clientId: string, redirectUri = LOOPBACK, extra = ''): str
 
 async function register(broker: OAuthBroker, redirectUri = LOOPBACK): Promise<string> {
   const res = mockRes();
-  await broker.handle(
-    mockReq('POST', '/oauth/register', `redirect_uris=${encodeURIComponent(redirectUri)}`),
-    res,
-    '/oauth/register',
-  );
+  await broker.handle(registerReq(redirectUri), res, '/oauth/register');
   expect(res.statusCode).toBe(201);
   return (res.body as { client_id: string }).client_id;
 }
@@ -288,29 +284,26 @@ describe('broker consent (default policy: open DCR, consent required)', () => {
   });
 });
 
-describe('broker consent skipped by policy (managed clients only)', () => {
+describe('managed clients only (dynamic registration off)', () => {
   afterEach(() => {
     vi.restoreAllMocks();
   });
 
-  it('redirects a managed client straight to Lightdash with a browser binding', async () => {
-    const broker = createOAuthBroker(config(MANAGED_SKIP));
-    const res = await get(broker, authorizeUrl('claude-code'));
-    expect(res.statusCode).toBe(302);
-    expect(location(res).origin).toBe('https://app.lightdash.cloud');
-    expect(setCookies(res).some((c) => c.startsWith('__Host-ldmcp-auth-'))).toBe(true);
-
-    const post = await postConsent(broker, 'consent_id=x&decision=approve', {});
-    expect(post.statusCode).toBe(405);
+  it('still shows consent, with the operator-verified name', async () => {
+    const broker = createOAuthBroker(config(MANAGED_ONLY));
+    const page = await get(broker, authorizeUrl('claude-code'));
+    expect(page.statusCode).toBe(200);
+    expect(page.text).toContain('<strong>Claude Code</strong>');
+    expect(page.text).toContain('registered by your administrator');
   });
 
   it('accepts loopback port variation but not a different path or host', async () => {
-    const broker = createOAuthBroker(config(MANAGED_SKIP));
+    const broker = createOAuthBroker(config(MANAGED_ONLY));
     const otherPort = await get(
       broker,
       authorizeUrl('claude-code', 'http://127.0.0.1:53111/callback'),
     );
-    expect(otherPort.statusCode).toBe(302);
+    expect(otherPort.statusCode).toBe(200);
 
     for (const uri of ['http://127.0.0.1:8787/other', 'http://localhost:8787/callback']) {
       const res = await get(broker, authorizeUrl('claude-code', uri));
@@ -319,10 +312,15 @@ describe('broker consent skipped by policy (managed clients only)', () => {
   });
 
   it('turns off registration and unknown clients', async () => {
-    const broker = createOAuthBroker(config(MANAGED_SKIP));
+    const broker = createOAuthBroker(config(MANAGED_ONLY));
     const reg = mockRes();
     await broker.handle(
-      mockReq('POST', '/oauth/register', `redirect_uris=${encodeURIComponent(LOOPBACK)}`),
+      mockReq(
+        'POST',
+        '/oauth/register',
+        JSON.stringify({ redirect_uris: [LOOPBACK] }),
+        'application/json',
+      ),
       reg,
       '/oauth/register',
     );
@@ -335,19 +333,11 @@ describe('broker consent skipped by policy (managed clients only)', () => {
     const metadata = await get(broker, '/.well-known/oauth-authorization-server');
     expect(metadata.body).not.toHaveProperty('registration_endpoint');
   });
-
-  it('shows the operator-verified name when a managed client still needs consent', async () => {
-    const broker = createOAuthBroker(config({ ...MANAGED_SKIP, consent: 'required' }));
-    const page = await get(broker, authorizeUrl('claude-code'));
-    expect(page.statusCode).toBe(200);
-    expect(page.text).toContain('<strong>Claude Code</strong>');
-    expect(page.text).toContain('registered by your administrator');
-  });
 });
 
 describe('consent policy changes while the page is open', () => {
   it('does not redirect a denial to a client that is no longer allowed', async () => {
-    const policy: OAuthClientPolicy = { ...MANAGED_SKIP, consent: 'required' };
+    const policy: OAuthClientPolicy = { ...MANAGED_ONLY };
     const broker = createOAuthBroker(config(policy));
     const page = await get(broker, authorizeUrl('claude-code'));
     policy.managedClients = [];
@@ -361,23 +351,116 @@ describe('consent policy changes while the page is open', () => {
   });
 });
 
-describe('JSON token requests', () => {
-  it('rejects a singleton parameter sent as a JSON array, with no-store', async () => {
+describe('protocol-native request bodies', () => {
+  async function post(
+    broker: OAuthBroker,
+    path: string,
+    body: string,
+    contentType: string,
+  ): Promise<MockResponse> {
+    const res = mockRes();
+    await broker.handle(mockReq('POST', path, body, contentType), res, path);
+    return res;
+  }
+
+  it('accepts only form bodies at the token endpoint, with no-store', async () => {
     const broker = createOAuthBroker(config());
+    const json = await post(
+      broker,
+      '/oauth/token',
+      JSON.stringify({ grant_type: 'authorization_code', code: 'x' }),
+      'application/json',
+    );
+    expect(json.statusCode).toBe(400);
+    expect(json.body).toMatchObject({ error: 'invalid_request' });
+    expect(json.headers['Cache-Control']).toBe('no-store');
+
+    const duplicated = await post(
+      broker,
+      '/oauth/token',
+      'grant_type=authorization_code&grant_type=refresh_token&code=x',
+      'application/x-www-form-urlencoded; charset=utf-8',
+    );
+    expect(duplicated.statusCode).toBe(400);
+    expect(duplicated.body).toMatchObject({
+      error: 'invalid_request',
+      error_description: 'Parameter grant_type is repeated or too long',
+    });
+  });
+
+  it('accepts only form bodies on the consent POST', async () => {
+    const broker = createOAuthBroker(config());
+    const clientId = await register(broker);
+    const page = await get(broker, authorizeUrl(clientId));
+    const consentId = consentIdFrom(page.text)!;
     const res = mockRes();
     await broker.handle(
       mockReq(
         'POST',
-        '/oauth/token',
-        JSON.stringify({ grant_type: ['authorization_code'], code: 'x' }),
+        '/oauth/authorize',
+        JSON.stringify({ consent_id: consentId, decision: 'approve' }),
         'application/json',
+        { origin: TEST_ISSUER_ORIGIN, cookie: cookieHeaderFrom(page) },
       ),
       res,
-      '/oauth/token',
+      '/oauth/authorize',
     );
     expect(res.statusCode).toBe(400);
     expect(res.body).toMatchObject({ error: 'invalid_request' });
-    expect(res.headers['Cache-Control']).toBe('no-store');
+    expect(res.headers.Location).toBeUndefined();
+  });
+
+  it('accepts only JSON at /oauth/register', async () => {
+    const broker = createOAuthBroker(config());
+    const form = await post(
+      broker,
+      '/oauth/register',
+      `redirect_uris=${encodeURIComponent(LOOPBACK)}`,
+      'application/x-www-form-urlencoded',
+    );
+    expect(form.statusCode).toBe(400);
+    expect(form.body).toMatchObject({ error: 'invalid_request' });
+
+    const notArray = await post(
+      broker,
+      '/oauth/register',
+      JSON.stringify({ redirect_uris: LOOPBACK }),
+      'application/json',
+    );
+    expect(notArray.statusCode).toBe(400);
+    expect(notArray.body).toMatchObject({ error: 'invalid_client_metadata' });
+  });
+
+  it.each([
+    'javascript:alert(1)',
+    'JavaScript:alert(1)',
+    'data:text/html,<script>x</script>',
+    'vbscript:msgbox(1)',
+    'file:///etc/passwd',
+    'blob:https://evil.example/uuid',
+    'http://evil.example/cb',
+    'https://client.example/cb#frag',
+  ])('refuses to register the dangerous redirect URI %s (T09)', async (uri) => {
+    const broker = createOAuthBroker(config());
+    const res = await post(
+      broker,
+      '/oauth/register',
+      JSON.stringify({ redirect_uris: [uri] }),
+      'application/json',
+    );
+    expect(res.statusCode).toBe(400);
+    expect(res.body).toMatchObject({ error: 'invalid_redirect_uri' });
+  });
+
+  it('ignores the client scope parameter, even a malformed one', async () => {
+    const broker = createOAuthBroker(config());
+    const clientId = await register(broker);
+    const page = await get(
+      broker,
+      authorizeUrl(clientId, LOOPBACK, `&scope=${encodeURIComponent('mcp:write  "x')}`),
+    );
+    expect(page.statusCode).toBe(200);
+    expect(page.text).not.toContain('mcp:write');
   });
 });
 
@@ -391,7 +474,6 @@ describe('consent helpers', () => {
         redirectUri: 'myapp://cb?a=<b>&c="d"',
         lightdashUrl: 'https://app.lightdash.cloud',
         resource: RESOURCE,
-        scope: "mcp:read'",
       },
       'nonce',
     );
@@ -399,7 +481,6 @@ describe('consent helpers', () => {
     expect(html).not.toContain('<img');
     expect(html).toContain('&lt;img src=x onerror=alert(1)&gt;');
     expect(html).toContain('&quot;d&quot;');
-    expect(html).toContain('mcp:read&#39;');
     expect(escapeHtml(`&<>"'`)).toBe('&amp;&lt;&gt;&quot;&#39;');
   });
 
