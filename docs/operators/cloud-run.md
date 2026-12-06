@@ -116,7 +116,7 @@ Grant the sink writer identity permission on the destination bucket after create
 - OAuth identity + Lightdash RBAC
 - `LIGHTDASH_TOOLS_ALLOWED_PROJECT_UUIDS` process ceiling for shared services
 - Optional `X-Lightdash-Project` pin
-- Sessionless HTTP (ADR-0019): the OAuth broker keeps consent, pending authorizations and authorization codes in process memory. Cloud Run session affinity is best effort, so only a single replica (max instances 1) guarantees correctness for `/oauth/*`; with more replicas a sign-in can land on another instance and fail. Client registrations follow the OAuth store when it is enabled (profile MCP paths scale horizontally via `createMcpHandler`)
+- Sessionless HTTP (ADR-0019): the OAuth broker keeps consent, pending authorizations and authorization codes in process memory. Cloud Run session affinity is best effort, so run a single replica (max instances 1) for `/oauth/*`: with more replicas a sign-in can land on another instance and fail. A single replica still loses an in-progress sign-in when the instance restarts. Client registrations follow the OAuth store when it is enabled (profile MCP paths scale horizontally via `createMcpHandler`)
 
 ## Deploy example
 

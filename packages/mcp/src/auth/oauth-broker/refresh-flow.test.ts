@@ -473,7 +473,7 @@ describe('oauth refresh flow', () => {
     expect(ok.headers['Cache-Control']).toBe('no-store');
   });
 
-  it('drops the handle when upstream does not return a rotated refresh token', async () => {
+  it('keeps the upstream refresh token when Lightdash omits a new one (RFC 6749 §6)', async () => {
     const issued = await issueBrokerTokens({ access: 'ld-access', refresh: 'ld-refresh-1' });
     vi.stubGlobal(
       'fetch',
@@ -486,16 +486,26 @@ describe('oauth refresh flow', () => {
       ),
     );
 
-    const failed = await handleRefreshTokenGrant({
-      clientAdmitted: allowAll,
-      config: issued.config,
-      refreshStore: issued.store,
-      refreshToken: issued.refreshToken,
-      clientId: issued.clientId,
-      resource: RESOURCE,
-    });
-    expect(failed.status).toBe(400);
-    expect(failed.body.error_description).toBe('Upstream refresh did not rotate the refresh token');
+    const refresh = (refreshToken: string) =>
+      handleRefreshTokenGrant({
+        clientAdmitted: allowAll,
+        config: issued.config,
+        refreshStore: issued.store,
+        refreshToken,
+        clientId: issued.clientId,
+        resource: RESOURCE,
+      });
+    const first = await refresh(issued.refreshToken);
+    expect(first.status).toBe(200);
+    const next = (first.body as { refresh_token: string }).refresh_token;
+    expect(next).not.toBe(issued.refreshToken);
+
+    const second = await refresh(next);
+    expect(second.status).toBe(200);
+    const fetchMock = vi.mocked(fetch);
+    const calls = fetchMock.mock.calls;
+    const sent = new URLSearchParams(String(calls[calls.length - 1][1]!.body));
+    expect(sent.get('refresh_token')).toBe('ld-refresh-1');
   });
 
   it('does not revoke another family when a store row is forged', async () => {

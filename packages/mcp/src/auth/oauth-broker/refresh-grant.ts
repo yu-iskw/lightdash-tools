@@ -105,16 +105,6 @@ interface RefreshGrantMatcher {
   clientAdmitted: (kind: OAuthClientKind, clientId: string) => boolean;
 }
 
-const NOT_ROTATED = 'Upstream refresh did not rotate the refresh token';
-
-/** A response is a rotation only when it carries a new, different refresh token (RFC §5). */
-function rotatesRefreshToken(
-  rotated: RotatedUpstream,
-  previous: string,
-): rotated is RotatedUpstream & { refresh_token: string } {
-  return rotated.refresh_token !== undefined && rotated.refresh_token !== previous;
-}
-
 function upstreamFailureDescription(outcome: 'rejected' | 'unknown'): string {
   return outcome === 'rejected'
     ? 'Upstream refresh was rejected'
@@ -247,10 +237,6 @@ async function rotateRefreshGrant(input: {
     input.upstreamRefresh,
   );
   if (!rotated.ok) return rotated.error;
-  if (!rotatesRefreshToken(rotated.value, input.upstreamRefresh)) {
-    await revokeQuietly(input.store, input.record.familyId);
-    return invalidGrant(NOT_ROTATED);
-  }
 
   const minted = mintRotatedAccessToken(input, rotated.value);
   if (!minted) {
@@ -259,7 +245,10 @@ async function rotateRefreshGrant(input: {
   }
 
   const next = mintRefreshHandle();
-  const stored = await storeRotatedHandle(input, rotated.value.refresh_token, next.digest);
+  // RFC 6749 §6: Lightdash MAY omit a new refresh token; keep the current one. Replay
+  // protection on the MCP leg comes from rotating the broker's own handle.
+  const upstreamRefreshToken = rotated.value.refresh_token ?? input.upstreamRefresh;
+  const stored = await storeRotatedHandle(input, upstreamRefreshToken, next.digest);
   if (!stored.ok) return stored.error;
   return {
     status: 200,
