@@ -123,15 +123,41 @@ Refresh fails closed. If the request to Lightdash provably never left (DNS failu
 
 ### Store mode
 
-One family, one rotation:
+The store keeps one row per refresh grant (one signed-in session). The row holds the encrypted Lightdash refresh credential, its generation number, the client and resource it was issued to, the absolute session end, and whether a refresh is in flight. Each refresh replaces the row in place with the next generation, so storage does not grow with refreshes.
 
 ![MCP refresh token states](mcp-oauth-refresh-states.svg)
 
-Blue is a usable session, including after the access token expires. Yellow means the absolute session cap has passed and the handle is still stored. Purple is a refresh in flight. Teal is the one new handle after Lightdash rotates. Pink means stop: the handle is spent and the user must sign in again, or the family was revoked. "Lightdash unreachable" means the request provably never left; "fails" covers 5xx, timeouts after connecting and malformed responses.
+Blue is a usable session, including after the access token expires. Yellow means the session cap has passed and the grant is still stored. Purple is a refresh in flight. Teal is the new handle after rotation. Pink means the session has ended and the user must sign in again. "Lightdash unreachable" means the request provably never left; "fails" covers 5xx, timeouts after connecting and malformed responses.
 
-A store outage leaves the client signed in, so it is not a separate arrow. Presenting the same handle again, presenting it with the wrong `client_id` or `resource`, or refreshing after the session cap revokes the family. A request missing `client_id` or `resource` is rejected before the handle is touched. A stored row that does not authenticate is deleted and does not revoke anyone else's family. A crash, an upstream rejection, an unknown upstream outcome (5xx, timeout after connecting), or a failed store of the rotated token leaves the handle consumed and requires a new sign-in; presenting it again revokes the family. Only a request that provably never reached Lightdash (DNS failure, connection refused) releases the handle. A success without a new upstream refresh token keeps the current one.
+Outcomes of a refresh with the current handle:
 
-Postgres, Redis, or Firestore keep single-use handles. Replaying a consumed handle revokes that MCP family. A replayed authorization code is only rejected (`invalid_grant`); it does not revoke the session the first redemption started ([ADR-0037](../adr/0037-mcp-oauth-optional-refresh-with-pluggable-store.md)).
+| Situation                                                                                    | Response                                      | Grant afterwards                                                   |
+| :------------------------------------------------------------------------------------------- | :-------------------------------------------- | :----------------------------------------------------------------- |
+| Lightdash accepts the refresh                                                                | 200 with a new handle (next generation)       | Replaced with the rotated credential                               |
+| Lightdash provably never received the request (DNS failure, connection refused)              | 503 `temporarily_unavailable`                 | Unchanged; the client keeps its handle                             |
+| Lightdash rejects it, or returns 5xx, a malformed body, or a timeout after connecting        | 400 `invalid_grant`                           | Deleted, because Lightdash may already have rotated the credential |
+| An earlier handle (a lower generation) is presented again                                    | 400 `invalid_grant`                           | Deleted: reuse ends the session                                    |
+| `client_id` or `resource` does not match the grant                                           | 400 `invalid_grant`                           | Unchanged                                                          |
+| The client is no longer allowed (managed client removed, or dynamic registration turned off) | 400 `invalid_grant`                           | Unchanged; it renews again if the client is allowed later          |
+| Another refresh for the same grant is in flight                                              | 503 `temporarily_unavailable` (retry shortly) | Unchanged                                                          |
+| The in-flight refresh outlived its 60 s lease (the broker crashed mid-refresh)               | 400 `invalid_grant` on the next attempt       | Deleted; sign in again                                             |
+| The rotated credential could not be stored                                                   | 400 `invalid_grant`                           | Left in flight, then expires after the lease; sign in again        |
+| The session cap has passed                                                                   | 400 `invalid_grant`                           | Deleted                                                            |
+| The store is unreachable                                                                     | 503 `temporarily_unavailable`                 | Unchanged                                                          |
+
+The `client_id` and `resource` checks run before the handle is used, so a request missing either is rejected without changing the grant. A mismatch does not end the session: an attacker holding a stolen handle but sending the wrong binding gets rejected, and the real client keeps its session.
+
+A replayed authorization code is only rejected (`invalid_grant`); it does not revoke the session the first redemption started ([ADR-0037](../adr/0037-mcp-oauth-optional-refresh-with-pluggable-store.md)).
+
+Expired grants leave the store on their own. Redis sets a key expiry equal to the session end. Postgres and Firestore drop at most 400 expired grants per new grant stored. Sweep failures are logged and do not block sign-in.
+
+#### Upgrade: sign in again once
+
+The refresh store layout and handle format changed. Existing `ldmcpr1.*` handles stop working, so every MCP client signs in again once after the deploy. The code does not touch old data. After the deploy, remove the old objects by hand:
+
+- Postgres: `DROP TABLE IF EXISTS lightdash_tools_oauth_refresh;`
+- Redis: delete the keys with the prefix `lightdash-tools:oauth-refresh:`.
+- Firestore: delete the documents in the `oauth_refresh` collection (or your `LIGHTDASH_TOOLS_OAUTH_STORE_FIRESTORE_COLLECTION`). The new code writes to the same collection name, so old documents are never read by handle, but they are not removed by the sweep.
 
 ```bash
 export LIGHTDASH_TOOLS_OAUTH_STORE="firestore" # postgres | redis | firestore
@@ -159,9 +185,9 @@ Compose sets the in-network Postgres and Redis URLs and `FIRESTORE_EMULATOR_HOST
 
 MCP waits until the selected store is healthy. A store kind whose profile is not running fails at startup.
 
-The store key is separate from the Lightdash client secret. Postgres creates `lightdash_tools_oauth_refresh` on startup. Firestore uses Application Default Credentials. A crash after Lightdash accepts a refresh and before the new handle is stored requires a new sign-in.
+The store key is separate from the Lightdash client secret. Postgres creates `lightdash_tools_oauth_grant` on startup. Firestore uses Application Default Credentials. A crash after Lightdash accepts a refresh and before the rotated credential is stored leaves the grant in flight; after the 60 s lease the user signs in again.
 
-Do not log `ldmcpr1.*` values or the store key. Reuse of a refresh handle revokes that session's family.
+Do not log `ldmcpr1.*` values or the store key. Reuse of a refresh handle ends that session.
 
 Verify:
 

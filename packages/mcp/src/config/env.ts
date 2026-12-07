@@ -38,10 +38,15 @@ export const ENV_LIGHTDASH_TOOLS_MCP_TOKEN_VALIDATION_CACHE_TTL_MS =
 export const ENV_LIGHTDASH_TOOLS_OAUTH_CLIENT_ID = 'LIGHTDASH_TOOLS_OAUTH_CLIENT_ID';
 export const ENV_LIGHTDASH_TOOLS_OAUTH_CLIENT_SECRET = 'LIGHTDASH_TOOLS_OAUTH_CLIENT_SECRET';
 /**
- * Optional refresh store (ADR-0037): `postgres` | `redis` | `firestore`.
- * Unset keeps refresh off. Distinct from the obsolete `LIGHTDASH_TOOLS_MCP_STORE`.
+ * Optional OAuth persistence store: `postgres` | `redis` | `firestore`.
+ * Unset keeps OAuth state in process memory. Distinct from the obsolete `LIGHTDASH_TOOLS_MCP_STORE`.
  */
 export const ENV_LIGHTDASH_TOOLS_OAUTH_STORE = 'LIGHTDASH_TOOLS_OAUTH_STORE';
+/**
+ * Enables refresh tokens (ADR-0037). Requires `LIGHTDASH_TOOLS_OAUTH_STORE`.
+ * Storage and refresh are independent: `true` | `false` (default).
+ */
+export const ENV_LIGHTDASH_TOOLS_OAUTH_REFRESH_ENABLED = 'LIGHTDASH_TOOLS_OAUTH_REFRESH_ENABLED';
 /** Base64-encoded 32-byte AES key for refresh tokens at rest. Required when the store is set. */
 export const ENV_LIGHTDASH_TOOLS_OAUTH_STORE_KEY = 'LIGHTDASH_TOOLS_OAUTH_STORE_KEY';
 /** Absolute MCP session cap in seconds. Required when the store is set. No default. */

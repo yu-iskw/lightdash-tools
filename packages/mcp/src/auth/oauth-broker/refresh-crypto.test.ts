@@ -6,12 +6,12 @@ import { decryptRefreshToken, encryptRefreshToken } from './refresh-crypto.js';
 
 const key = Buffer.alloc(32, 7);
 const context = {
-  handleDigest: 'digest-a',
-  familyId: 'family-a',
+  grantId: 'grant-a',
+  generation: 0,
   clientId: 'client-a',
   clientKind: 'dynamic' as const,
   resource: 'https://mcp.example.com/semantic-layer/v1/mcp',
-  firstIssuedAtMs: 1_700_000_000_000,
+  expiresAtMs: 1_700_000_000_000,
 };
 
 describe('refresh token encryption', () => {
@@ -21,21 +21,24 @@ describe('refresh token encryption', () => {
     expect(decryptRefreshToken(key, encrypted, context)).toBe('ld-refresh');
   });
 
-  it('rejects a ciphertext whose session start was changed', () => {
+  it('rejects a ciphertext whose session end was changed', () => {
     const encrypted = encryptRefreshToken(key, 'ld-refresh', context);
     expect(() =>
       decryptRefreshToken(key, encrypted, {
         ...context,
-        firstIssuedAtMs: context.firstIssuedAtMs + 60_000,
+        expiresAtMs: context.expiresAtMs + 60_000,
       }),
     ).toThrow();
   });
 
-  it('rejects a ciphertext moved to another handle', () => {
+  it('rejects a ciphertext moved to another grant', () => {
     const encrypted = encryptRefreshToken(key, 'ld-refresh', context);
-    expect(() =>
-      decryptRefreshToken(key, encrypted, { ...context, handleDigest: 'digest-b' }),
-    ).toThrow();
+    expect(() => decryptRefreshToken(key, encrypted, { ...context, grantId: 'grant-b' })).toThrow();
+  });
+
+  it('rejects a ciphertext replayed at another generation', () => {
+    const encrypted = encryptRefreshToken(key, 'ld-refresh', context);
+    expect(() => decryptRefreshToken(key, encrypted, { ...context, generation: 1 })).toThrow();
   });
 
   it('rejects a ciphertext encrypted with a different key', () => {

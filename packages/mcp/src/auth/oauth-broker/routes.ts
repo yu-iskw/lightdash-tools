@@ -45,6 +45,7 @@ import {
   unsupportedGrantType,
   type TokenErrorResult,
 } from './refresh-grant.js';
+import { sessionEndMs } from './refresh-store.js';
 
 import type { McpHttpConfig } from '../../config/load-mcp-config.js';
 import type { OAuthClientPolicy } from '../../config/oauth-client-policy.js';
@@ -55,7 +56,8 @@ import type {
   OAuthBrokerStore,
   PendingAuthorization,
 } from './pending-store.js';
-import type { OAuthClientKind, RefreshStore } from './refresh-store.js';
+import type { OAuthClientKind } from './refresh-grant-state.js';
+import type { RefreshStore } from './refresh-store.js';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 
 const INVALID_REQUEST = 'invalid_request';
@@ -678,7 +680,12 @@ async function sendAuthorizationCodeToken(
     issued.upstreamExpiresAtMs ??
     issued.createdAt + (issued.expiresIn ?? DEFAULT_UPSTREAM_ACCESS_SECONDS) * 1000;
   const expiresAtMs = config.oauthRefresh
-    ? cappedExpiryMs(nowMs, nowMs, config.oauthRefresh, (upstreamEndMs - nowMs) / 1000)
+    ? cappedExpiryMs(
+        nowMs,
+        sessionEndMs(nowMs, config.oauthRefresh.maxSessionSeconds),
+        config.oauthRefresh,
+        (upstreamEndMs - nowMs) / 1000,
+      )
     : upstreamEndMs;
   // Mint first: a token that cannot be issued must not leave a stored refresh grant behind.
   let minted: { accessToken: string; expiresIn: number };

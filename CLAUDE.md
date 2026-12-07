@@ -35,5 +35,6 @@ Use the `/improve-claude-config` skill to orchestrate deeper changes.
 
 ### Recent Learnings
 
+- [2026-12-07]: `packages/mcp/src/stdio.process.test.ts` spawns the built `dist/bin.js`, so a stale build fails it with a wrong tool count (26 vs 31). Run `pnpm build` before `pnpm test` after changing profile tools.
 - [2026-12-01]: After an MCP process restart, `claude mcp login <name>` reuses the saved dynamic `client_id`. When `LIGHTDASH_TOOLS_OAUTH_STORE` is set, that registration is read back from the store. When the store is unset, the broker returns `invalid_client`; run `claude mcp logout <name>`, then log in again. Steps: [Cursor / Claude troubleshooting](docs/operators/cursor-claude.md#troubleshooting).
 - [2026-10-02]: Content-developer rename (ADR-0036) uses preview kind `rename` and an HMAC `previewToken`. A project field rename previews full ids (`orders_status` with `model` `orders`) and `rename_project` posts the short names, because `POST /rename` looks the field up on the explore base table while `POST /rename/preview` treats those ids as full. `from` is `[a-z0-9_]+` because chart rename compiles it as a regex. The tool returns `jobId` and does not poll.

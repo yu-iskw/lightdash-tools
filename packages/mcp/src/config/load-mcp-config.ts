@@ -34,6 +34,7 @@ import {
   ENV_LIGHTDASH_TOOLS_OAUTH_ACCESS_MAX_SECONDS,
   ENV_LIGHTDASH_TOOLS_OAUTH_CLIENT_ID,
   ENV_LIGHTDASH_TOOLS_OAUTH_CLIENT_SECRET,
+  ENV_LIGHTDASH_TOOLS_OAUTH_REFRESH_ENABLED,
   ENV_LIGHTDASH_TOOLS_OAUTH_STORE,
   ENV_LIGHTDASH_TOOLS_OAUTH_STORE_FIRESTORE_COLLECTION,
   ENV_LIGHTDASH_TOOLS_OAUTH_STORE_FIRESTORE_PROJECT,
@@ -409,15 +410,32 @@ function requireRefreshEnv(name: string, env: NodeJS.ProcessEnv): string {
   return value;
 }
 
+/**
+ * Refresh is opt-in and independent of storage. Storage without refresh returns
+ * `undefined` here (persistent handshake state is wired separately); refresh
+ * without storage is a startup error.
+ */
 function resolveOAuthRefresh(
   env: NodeJS.ProcessEnv,
   authMode: McpAuthMode,
 ): OAuthRefreshConfig | undefined {
+  const refreshEnabled = parseBooleanEnv(
+    ENV_LIGHTDASH_TOOLS_OAUTH_REFRESH_ENABLED,
+    readEnv(ENV_LIGHTDASH_TOOLS_OAUTH_REFRESH_ENABLED, env),
+    false,
+  );
   const kindRaw = readEnv(ENV_LIGHTDASH_TOOLS_OAUTH_STORE, env);
+
+  if (!refreshEnabled && readEnv(ENV_LIGHTDASH_TOOLS_OAUTH_ACCESS_MAX_SECONDS, env) !== undefined) {
+    throw new Error(
+      `${ENV_LIGHTDASH_TOOLS_OAUTH_ACCESS_MAX_SECONDS} requires ${ENV_LIGHTDASH_TOOLS_OAUTH_REFRESH_ENABLED}=true`,
+    );
+  }
+
   if (kindRaw === undefined) {
-    if (readEnv(ENV_LIGHTDASH_TOOLS_OAUTH_ACCESS_MAX_SECONDS, env) !== undefined) {
+    if (refreshEnabled) {
       throw new Error(
-        `${ENV_LIGHTDASH_TOOLS_OAUTH_ACCESS_MAX_SECONDS} requires ${ENV_LIGHTDASH_TOOLS_OAUTH_STORE} to be set`,
+        `${ENV_LIGHTDASH_TOOLS_OAUTH_REFRESH_ENABLED}=true requires ${ENV_LIGHTDASH_TOOLS_OAUTH_STORE} to be set`,
       );
     }
     return undefined;
@@ -429,6 +447,9 @@ function resolveOAuthRefresh(
   if (!isOAuthRefreshStoreKind(kindRaw)) {
     // `sealed` (ADR-0038) was removed: a sealed refresh token cannot be revoked (ADR-0040).
     throw new Error(`${ENV_LIGHTDASH_TOOLS_OAUTH_STORE} must be postgres, redis, or firestore`);
+  }
+  if (!refreshEnabled) {
+    return undefined;
   }
 
   const keyRaw = requireRefreshEnv(ENV_LIGHTDASH_TOOLS_OAUTH_STORE_KEY, env);

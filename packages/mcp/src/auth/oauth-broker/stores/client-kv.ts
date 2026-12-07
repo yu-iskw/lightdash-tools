@@ -15,10 +15,10 @@ export interface ClientRedis {
   del(key: string): Promise<unknown>;
 }
 
-/** Distinct from `lightdash-tools:oauth-refresh:`. */
+/** Distinct from `lightdash-tools:oauth-grant:`. */
 export const OAUTH_CLIENT_REDIS_PREFIX = 'lightdash-tools:oauth-client:';
 
-/** Distinct from `lightdash_tools_oauth_refresh`. */
+/** Distinct from `lightdash_tools_oauth_grant`. */
 export const OAUTH_CLIENT_POSTGRES_TABLE = 'lightdash_tools_oauth_client';
 
 /** Sibling of the refresh collection so client documents never share it. */

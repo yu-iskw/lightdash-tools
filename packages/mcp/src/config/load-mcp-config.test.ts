@@ -25,6 +25,7 @@ import {
   ENV_LIGHTDASH_TOOLS_OAUTH_DYNAMIC_REGISTRATION,
   ENV_LIGHTDASH_TOOLS_OAUTH_CLIENT_ID,
   ENV_LIGHTDASH_TOOLS_OAUTH_CLIENT_SECRET,
+  ENV_LIGHTDASH_TOOLS_OAUTH_REFRESH_ENABLED,
   ENV_LIGHTDASH_TOOLS_OAUTH_STORE,
   ENV_LIGHTDASH_TOOLS_OAUTH_STORE_FIRESTORE_PROJECT,
   ENV_LIGHTDASH_TOOLS_OAUTH_STORE_KEY,
@@ -422,6 +423,7 @@ describe('loadMcpHttpConfig', () => {
       `${ENV_LIGHTDASH_TOOLS_OAUTH_ACCESS_MAX_SECONDS} requires`,
     );
 
+    process.env[ENV_LIGHTDASH_TOOLS_OAUTH_REFRESH_ENABLED] = 'true';
     process.env[ENV_LIGHTDASH_TOOLS_OAUTH_STORE] = 'redis';
     process.env[ENV_LIGHTDASH_TOOLS_OAUTH_STORE_KEY] = Buffer.alloc(32, 4).toString('base64');
     process.env[ENV_LIGHTDASH_TOOLS_MCP_MAX_SESSION_SECONDS] = '7776000';
@@ -467,8 +469,41 @@ describe('loadMcpHttpConfig', () => {
     expect(config.oauthRefresh).toBeUndefined();
   });
 
+  it('accepts storage without refresh and needs no store key or session cap', () => {
+    setOAuthCreds();
+    process.env[ENV_LIGHTDASH_TOOLS_OAUTH_STORE] = 'redis';
+    process.env[ENV_LIGHTDASH_TOOLS_OAUTH_STORE_REDIS_URL] = 'redis://localhost:6379';
+    const config = loadMcpHttpConfig();
+    expect(config.oauthRefresh).toBeUndefined();
+  });
+
+  it('rejects refresh enabled without a store', () => {
+    setOAuthCreds();
+    process.env[ENV_LIGHTDASH_TOOLS_OAUTH_REFRESH_ENABLED] = 'true';
+    expect(() => loadMcpHttpConfig()).toThrow(
+      `${ENV_LIGHTDASH_TOOLS_OAUTH_REFRESH_ENABLED}=true requires ${ENV_LIGHTDASH_TOOLS_OAUTH_STORE}`,
+    );
+  });
+
+  it('rejects an unparseable refresh flag', () => {
+    setOAuthCreds();
+    process.env[ENV_LIGHTDASH_TOOLS_OAUTH_REFRESH_ENABLED] = 'maybe';
+    expect(() => loadMcpHttpConfig()).toThrow(ENV_LIGHTDASH_TOOLS_OAUTH_REFRESH_ENABLED);
+  });
+
+  it('rejects the access cap when refresh is not enabled', () => {
+    setOAuthCreds();
+    process.env[ENV_LIGHTDASH_TOOLS_OAUTH_STORE] = 'redis';
+    process.env[ENV_LIGHTDASH_TOOLS_OAUTH_STORE_REDIS_URL] = 'redis://localhost:6379';
+    process.env[ENV_LIGHTDASH_TOOLS_OAUTH_ACCESS_MAX_SECONDS] = '900';
+    expect(() => loadMcpHttpConfig()).toThrow(
+      `${ENV_LIGHTDASH_TOOLS_OAUTH_ACCESS_MAX_SECONDS} requires ${ENV_LIGHTDASH_TOOLS_OAUTH_REFRESH_ENABLED}=true`,
+    );
+  });
+
   it('requires the store key, session cap, and connection when refresh is enabled', () => {
     setOAuthCreds();
+    process.env[ENV_LIGHTDASH_TOOLS_OAUTH_REFRESH_ENABLED] = 'true';
     process.env[ENV_LIGHTDASH_TOOLS_OAUTH_STORE] = 'postgres';
     expect(() => loadMcpHttpConfig()).toThrow(ENV_LIGHTDASH_TOOLS_OAUTH_STORE_KEY);
 
@@ -490,6 +525,7 @@ describe('loadMcpHttpConfig', () => {
 
   it('rejects a store key that is not 32 bytes', () => {
     setOAuthCreds();
+    process.env[ENV_LIGHTDASH_TOOLS_OAUTH_REFRESH_ENABLED] = 'true';
     process.env[ENV_LIGHTDASH_TOOLS_OAUTH_STORE] = 'redis';
     process.env[ENV_LIGHTDASH_TOOLS_OAUTH_STORE_KEY] = 'short';
     process.env[ENV_LIGHTDASH_TOOLS_MCP_MAX_SESSION_SECONDS] = '60';
@@ -505,6 +541,7 @@ describe('loadMcpHttpConfig', () => {
 
   it('loads firestore refresh storage with the default collection and rejects unsafe session caps', () => {
     setOAuthCreds();
+    process.env[ENV_LIGHTDASH_TOOLS_OAUTH_REFRESH_ENABLED] = 'true';
     process.env[ENV_LIGHTDASH_TOOLS_OAUTH_STORE] = 'firestore';
     process.env[ENV_LIGHTDASH_TOOLS_OAUTH_STORE_KEY] = Buffer.alloc(32, 4).toString('base64');
     process.env[ENV_LIGHTDASH_TOOLS_MCP_MAX_SESSION_SECONDS] = '86400';
