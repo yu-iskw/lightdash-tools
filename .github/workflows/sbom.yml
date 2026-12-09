@@ -85,17 +85,11 @@ jobs:
         run: |
           set -euo pipefail
 
-          # Accepted exception: tar@7.5.22 GHSA-25mm-r35j-6hgm is fixed only in tar 8.0.0 (major).
-          # The package is a devDependency of @trunkio/launcher and is not shipped at runtime.
-          # Remove this exclusion when @trunkio/launcher moves to a patched tar.
           jq -r '
             .matches[]
             | select(
                 .vulnerability.severity == "High"
                 or .vulnerability.severity == "Critical"
-              )
-            | select(
-                (.vulnerability.id == "GHSA-25mm-r35j-6hgm" and .artifact.name == "tar") | not
               )
             | [
                 .vulnerability.severity,

@@ -1,0 +1,3 @@
+kind: chore
+body: Pin tar to 8.1.5, cross-spawn to 7.1.2, and minimatch to 11.0.12 so pnpm audit and the SBOM High/Critical gate are clear
+time: 2026-12-10T00:05:00+09:00
