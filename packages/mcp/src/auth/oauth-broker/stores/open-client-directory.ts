@@ -1,5 +1,5 @@
 import { decodeStoreKey } from '../../../config/oauth-store-key.js';
-import { createSealedClientDirectory } from '../client-directory.js';
+import { createEncryptedClientDirectory } from '../client-directory.js';
 
 import { openFirestoreClientKv, openPostgresClientKv, openRedisClientKv } from './client-kv.js';
 
@@ -11,16 +11,16 @@ export async function openClientDirectory(
   config: McpHttpConfig,
 ): Promise<ClientDirectory | undefined> {
   const refresh = config.oauthRefresh;
-  if (!refresh || refresh.kind === 'sealed') return undefined;
+  if (!refresh) return undefined;
 
   const key = decodeStoreKey(refresh.key.expose());
   const opened = await openKv(refresh);
-  const directory = createSealedClientDirectory(opened.kv, { key });
+  const directory = createEncryptedClientDirectory(opened.kv, { key });
   return { ...directory, close: opened.close };
 }
 
 async function openKv(
-  refresh: Exclude<NonNullable<McpHttpConfig['oauthRefresh']>, { kind: 'sealed' }>,
+  refresh: NonNullable<McpHttpConfig['oauthRefresh']>,
 ): Promise<{ kv: ClientKv; close: () => Promise<void> }> {
   switch (refresh.kind) {
     case 'postgres':

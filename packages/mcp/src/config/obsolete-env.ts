@@ -11,6 +11,7 @@ import {
   ENV_LIGHTDASH_TOOLS_MCP_DANGEROUSLY_SKIP_TOKEN_VALIDATION,
   ENV_LIGHTDASH_TOOLS_MCP_EXPERIMENTAL_IDENTITY_OAUTH,
   ENV_LIGHTDASH_TOOLS_MCP_INSECURE_DEV,
+  ENV_LIGHTDASH_TOOLS_MCP_INVOKE_ORIGINS,
   ENV_LIGHTDASH_TOOLS_MCP_PUBLIC_URL,
   ENV_LIGHTDASH_TOOLS_MCP_REDIS_URL,
   ENV_LIGHTDASH_TOOLS_MCP_SHARED_KEY,
@@ -31,12 +32,20 @@ const OBSOLETE_ENV_VARS = [
   ENV_LIGHTDASH_TOOLS_MCP_INSECURE_DEV,
   ENV_LIGHTDASH_TOOLS_MCP_STORE,
   ENV_LIGHTDASH_TOOLS_MCP_REDIS_URL,
+  ENV_LIGHTDASH_TOOLS_MCP_INVOKE_ORIGINS,
 ] as const;
 
 /** Fail closed when operators still set removed MCP env vars. */
 export function assertObsoleteEnvRejected(env: NodeJS.ProcessEnv = process.env): void {
   for (const name of OBSOLETE_ENV_VARS) {
     if (readEnv(name, env) !== undefined) {
+      if (name === ENV_LIGHTDASH_TOOLS_MCP_INVOKE_ORIGINS) {
+        throw new Error(
+          `${name} is removed (ADR-0040). Serve every client on ${ENV_LIGHTDASH_TOOLS_MCP_PUBLIC_URL}; ` +
+            `for private networks, resolve that hostname to an internal load balancer ` +
+            `(split-horizon DNS). See docs/operators/mcp-oauth.md.`,
+        );
+      }
       if (name === ENV_LIGHTDASH_TOOLS_MCP_STORE || name === ENV_LIGHTDASH_TOOLS_MCP_REDIS_URL) {
         throw new Error(
           `${name} is removed (ADR-0019). ` +

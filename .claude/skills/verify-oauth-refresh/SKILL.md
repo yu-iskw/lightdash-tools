@@ -40,12 +40,12 @@ Confirmed against working-tree content on top of commit `7c7a682d665a761546985e2
 | ------------------------------------------------------------------------------------------ | --------------------------------------------------------------------- |
 | `attachRefreshToken` in `refresh-grant.ts`                                                 | `SignIn`                                                              |
 | `consumeOrUnavailable` when it catches `RefreshStoreError`                                 | `StoreUnavailable`                                                    |
-| `takeUsableRecord` resource mismatch, then `release`                                       | `WrongResource`                                                       |
+| `takeUsableRecord` client or resource mismatch, then `revokeFamily`                        | `WrongBinding`                                                        |
 | `takeUsableRecord` decrypt failure, then delete that row (no family revoke)                | `DecryptFails`                                                        |
 | `takeUsableRecord` successful `consume`                                                    | `BeginRefresh`                                                        |
 | `takeUsableRecord` past `firstIssuedAtMs + maxSessionSeconds`, then `revokeFamily`         | `BeginRefreshExpiredSession`                                          |
-| `refreshUpstream` retryable error, then `release`                                          | `UpstreamDown`                                                        |
-| `refreshUpstream` `LightdashTokenRequestError`, then `delete`                              | `UpstreamRejects`                                                     |
+| `refreshUpstream` `not_dispatched` outcome, then `release`                                 | `UpstreamDown`                                                        |
+| `refreshUpstream` `rejected` or `unknown` outcome, then `revokeFamily`                     | `UpstreamRejects`                                                     |
 | `rotateRefreshGrant` when `put` throws `RefreshStoreError`                                 | `LostAfterAccept`                                                     |
 | crash after `consume` and before Lightdash answers                                         | `LostBeforeUpstream`                                                  |
 | `rotateRefreshGrant` `put`, which throws `RefreshStoreError` when the family is revoked    | `StoreNew` only when `~reuseDone`; a refused put is `LostAfterAccept` |
@@ -58,7 +58,7 @@ Confirmed against working-tree content on top of commit `7c7a682d665a761546985e2
 ## Bounds and assumptions
 
 - One family, one in-flight refresh, and one completed rotation. A second sign-in is not in the model.
-- `WrongResource` and `UpstreamDown` are the whole request, including the `release` that the function does before it returns. A crash between `consume` and that `release` is not a separate step, except `LostBeforeUpstream`, which is the accepted crash before Lightdash answers.
+- `WrongBinding` and `UpstreamDown` are the whole request, including the `release` that the function does before it returns. A crash between `consume` and that `release` is not a separate step, except `LostBeforeUpstream`, which is the accepted crash before Lightdash answers.
 - The access token the client already holds stays valid until its own expiry. Revoking the refresh handle does not revoke `ldmcp1`.
 - Lightdash's own refresh-token reuse is not modeled. This check is the broker's store.
 - The check does not cover AES-GCM, the HTTP parser, or the resource server.
@@ -72,6 +72,8 @@ From the repo root:
 ```
 
 The script installs TLC 1.7.4 and Temurin 25 with mise, then runs TLC with one worker. It takes about a minute the first time and a few seconds after that.
+
+Without mise (cloud containers often lack it), download the same `tla2tools.jar` v1.7.4, check its sha256 against `run.sh`, and run `java -jar tla2tools.jar -workers 1 -fp 0 -lncheck final -config <cfg> RefreshToken.tla` once for `RefreshToken.hold.cfg` and once for `RefreshToken.cfg`. Use `-metadir` in a scratch directory so TLC does not write `states/` here. Report the Java version you used.
 
 Exit 0 means every invariant passed, including `ReuseDoesNotResurrect`.
 

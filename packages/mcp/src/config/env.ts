@@ -38,10 +38,15 @@ export const ENV_LIGHTDASH_TOOLS_MCP_TOKEN_VALIDATION_CACHE_TTL_MS =
 export const ENV_LIGHTDASH_TOOLS_OAUTH_CLIENT_ID = 'LIGHTDASH_TOOLS_OAUTH_CLIENT_ID';
 export const ENV_LIGHTDASH_TOOLS_OAUTH_CLIENT_SECRET = 'LIGHTDASH_TOOLS_OAUTH_CLIENT_SECRET';
 /**
- * Optional refresh store (ADR-0037): `postgres` | `redis` | `firestore`.
- * Unset keeps refresh off. Distinct from the obsolete `LIGHTDASH_TOOLS_MCP_STORE`.
+ * Optional OAuth persistence store: `postgres` | `redis` | `firestore`.
+ * Unset keeps OAuth state in process memory. Distinct from the obsolete `LIGHTDASH_TOOLS_MCP_STORE`.
  */
 export const ENV_LIGHTDASH_TOOLS_OAUTH_STORE = 'LIGHTDASH_TOOLS_OAUTH_STORE';
+/**
+ * Enables refresh tokens (ADR-0037). Requires `LIGHTDASH_TOOLS_OAUTH_STORE`.
+ * Storage and refresh are independent: `true` | `false` (default).
+ */
+export const ENV_LIGHTDASH_TOOLS_OAUTH_REFRESH_ENABLED = 'LIGHTDASH_TOOLS_OAUTH_REFRESH_ENABLED';
 /** Base64-encoded 32-byte AES key for refresh tokens at rest. Required when the store is set. */
 export const ENV_LIGHTDASH_TOOLS_OAUTH_STORE_KEY = 'LIGHTDASH_TOOLS_OAUTH_STORE_KEY';
 /** Absolute MCP session cap in seconds. Required when the store is set. No default. */
@@ -54,6 +59,15 @@ export const ENV_LIGHTDASH_TOOLS_OAUTH_STORE_FIRESTORE_PROJECT =
   'LIGHTDASH_TOOLS_OAUTH_STORE_FIRESTORE_PROJECT';
 export const ENV_LIGHTDASH_TOOLS_OAUTH_STORE_FIRESTORE_COLLECTION =
   'LIGHTDASH_TOOLS_OAUTH_STORE_FIRESTORE_COLLECTION';
+/** Cap on each broker access token for refresh-enabled grants, in seconds (60–3600, default 900). */
+export const ENV_LIGHTDASH_TOOLS_OAUTH_ACCESS_MAX_SECONDS =
+  'LIGHTDASH_TOOLS_OAUTH_ACCESS_MAX_SECONDS';
+/** Open RFC 7591 client registration at `/oauth/register`: `true` (default) | `false`. */
+export const ENV_LIGHTDASH_TOOLS_OAUTH_DYNAMIC_REGISTRATION =
+  'LIGHTDASH_TOOLS_OAUTH_DYNAMIC_REGISTRATION';
+/** Path to a JSON file of operator-registered (managed) MCP clients. */
+export const ENV_LIGHTDASH_TOOLS_OAUTH_MANAGED_CLIENTS_FILE =
+  'LIGHTDASH_TOOLS_OAUTH_MANAGED_CLIENTS_FILE';
 
 /** Obsolete — rejected at startup (ADR-0019 removed Redis store; others are legacy auth flags). */
 export const ENV_LIGHTDASH_TOOLS_MCP_STORE = 'LIGHTDASH_TOOLS_MCP_STORE';

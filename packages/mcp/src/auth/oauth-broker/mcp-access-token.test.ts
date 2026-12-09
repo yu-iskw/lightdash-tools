@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 
 import { makeTestMcpHttpConfig } from '../../config/test-mcp-http-config.js';
 
+import { MAX_UPSTREAM_TOKEN_LENGTH } from './lightdash-token.js';
 import { mintMcpAccessToken, verifyMcpAccessToken } from './mcp-access-token.js';
 
 const config = makeTestMcpHttpConfig({
@@ -15,6 +16,35 @@ const OTHER_RESOURCE = 'https://mcp.example.com/content-governance/v1/mcp';
 const NOW = 1_800_000_000_000;
 
 describe('MCP broker access token', () => {
+  it('verifies a token minted from the largest accepted upstream token', () => {
+    const lightdashAccessToken = 'a'.repeat(MAX_UPSTREAM_TOKEN_LENGTH);
+    const clientId = 'c'.repeat(128); // managed client id maximum
+    const minted = mintMcpAccessToken(
+      config,
+      { lightdashAccessToken, clientId, resource: RESOURCE, expiresAtMs: NOW + 60_000 },
+      NOW,
+    );
+    expect(verifyMcpAccessToken(config, minted.accessToken, RESOURCE, NOW)).toMatchObject({
+      lightdashAccessToken,
+      clientId,
+    });
+  });
+
+  it('refuses to mint a token it could not verify', () => {
+    expect(() =>
+      mintMcpAccessToken(
+        config,
+        {
+          lightdashAccessToken: 'a'.repeat(16 * 1024),
+          clientId: 'c',
+          resource: RESOURCE,
+          expiresAtMs: NOW + 60_000,
+        },
+        NOW,
+      ),
+    ).toThrow('verifiable size');
+  });
+
   it('round-trips a downstream credential without exposing it as the bearer token', () => {
     const minted = mintMcpAccessToken(
       config,
@@ -22,7 +52,6 @@ describe('MCP broker access token', () => {
         lightdashAccessToken: 'ld-upstream-secret',
         clientId: 'mcp-client-1',
         resource: RESOURCE,
-        scope: 'mcp:read',
         expiresAtMs: NOW + 60_000,
       },
       NOW,
@@ -35,7 +64,6 @@ describe('MCP broker access token', () => {
       lightdashAccessToken: 'ld-upstream-secret',
       clientId: 'mcp-client-1',
       resource: RESOURCE,
-      scope: 'mcp:read',
     });
   });
 

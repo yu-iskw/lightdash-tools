@@ -1,64 +1,42 @@
 import Redis from 'ioredis';
 
+import { effectiveExpiresAtMs } from '../refresh-grant-state.js';
 import {
+  fromStoredGrant,
+  parseStoredGrant,
   RefreshStoreError,
-  sessionEndMs,
   storeErrorCode,
+  toStoredGrant,
   withClose,
   wrapStoreError,
 } from '../refresh-store.js';
 
 import type { OAuthRefreshConfig } from '../../../config/load-mcp-config.js';
-import type { ConsumeResult, RefreshStore, RefreshStoreRecord } from '../refresh-store.js';
+import type { RefreshGrant } from '../refresh-grant-state.js';
+import type { GrantStep, GrantUpdate, RefreshStore } from '../refresh-store.js';
 
-const DATA_PREFIX = 'lightdash-tools:oauth-refresh:';
-const FAMILY_PREFIX = 'lightdash-tools:oauth-refresh-family:';
-const REVOKED_PREFIX = 'lightdash-tools:oauth-refresh-revoked:';
+const KEY_PREFIX = 'lightdash-tools:oauth-grant:';
 const MAX_ATTEMPTS = 8;
-
-interface RedisPayload {
-  familyId: string;
-  firstIssuedAtMs: number;
-  clientId: string;
-  resource: string;
-  scope: string | null;
-  encryptedRefreshToken: string;
-  consumed: boolean;
-}
-
-interface RedisUpdateDecision {
-  write: boolean;
-  drop?: boolean;
-  payload: RedisPayload;
-}
-
-type RedisDecide = (payload: RedisPayload, related: string | null) => RedisUpdateDecision;
 
 export type RedisExecResult = Array<[Error | null, unknown]> | null;
 
 export interface RedisMulti {
-  set(key: string, value: string, expirySeconds?: number): RedisMulti;
-  sadd(key: string, member: string): RedisMulti;
-  srem(key: string, member: string): RedisMulti;
-  expire(key: string, seconds: number): RedisMulti;
-  del(...keys: string[]): RedisMulti;
+  /** Writes the value and expires it after `expirySeconds`, so Redis drops the grant itself. */
+  set(key: string, value: string, expirySeconds: number): RedisMulti;
+  del(key: string): RedisMulti;
   exec(): Promise<RedisExecResult>;
 }
 
-/** Subset of ioredis used by the refresh adapter. Tests can supply the same shape. */
+/** Subset of ioredis used by the grant adapter. Tests can supply the same shape. */
 export interface RedisCommandClient {
   watch(...keys: string[]): Promise<unknown>;
   unwatch(): Promise<unknown>;
   get(key: string): Promise<string | null>;
-  smembers(key: string): Promise<string[]>;
   multi(): RedisMulti;
 }
 
-export function createRedisRefreshStore(
-  client: RedisCommandClient,
-  options: { maxSessionSeconds: number },
-): RefreshStore {
-  return new RedisRefreshStore(client, options.maxSessionSeconds);
+export function createRedisRefreshStore(client: RedisCommandClient): RefreshStore {
+  return new RedisRefreshStore(client);
 }
 
 export async function openRedisRefreshStore(
@@ -80,9 +58,7 @@ export async function openRedisRefreshStore(
     console.error(`Redis refresh store connection failed (${storeErrorCode(error)})`);
     throw new Error('Redis refresh store is unavailable');
   }
-  const store = createRedisRefreshStore(asRedisCommandClient(client), {
-    maxSessionSeconds: config.maxSessionSeconds,
-  });
+  const store = createRedisRefreshStore(asRedisCommandClient(client));
   return withClose(store, async () => {
     await client.quit();
   });
@@ -92,107 +68,67 @@ class RedisRefreshStore implements RefreshStore {
   private chain: Promise<void> = Promise.resolve();
   private dirtyWatch = false;
 
-  constructor(
-    private readonly client: RedisCommandClient,
-    private readonly maxSessionSeconds: number,
-  ) {}
+  constructor(private readonly client: RedisCommandClient) {}
 
-  async put(handleDigest: string, record: RefreshStoreRecord): Promise<void> {
-    const key = dataKey(handleDigest);
-    const familyKey = familySetKey(record.familyId);
-    const revokedKey = revokedDataKey(record.familyId);
-    const ttl = this.ttlSeconds(record.firstIssuedAtMs);
-    if (ttl <= 0) {
-      throw new RefreshStoreError('Refresh session has ended');
-    }
-    await this.failAsStore(async () => {
-      for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt += 1) {
-        await this.watch(revokedKey);
-        const revoked = await this.client.get(revokedKey);
-        if (revoked !== null) {
-          await this.unwatch();
-          throw new RefreshStoreError('Refresh family is revoked');
-        }
-        const multi = this.client.multi();
-        multi.set(key, JSON.stringify(toPayload(record, false)), ttl);
-        multi.sadd(familyKey, handleDigest);
-        multi.expire(familyKey, ttl);
-        const result = await this.commit(multi);
-        if (result !== null) return;
+  async insert(grant: RefreshGrant): Promise<void> {
+    await this.serialized(async () => {
+      const key = grantKey(grant.id);
+      const ttl = ttlSeconds(effectiveExpiresAtMs(grant));
+      if (ttl <= 0) throw new RefreshStoreError('Refresh session has ended');
+      await this.watch(key);
+      if ((await this.client.get(key)) !== null) {
+        await this.unwatch();
+        throw new RefreshStoreError('Refresh grant already exists');
       }
-      throw new RefreshStoreError('Redis refresh put was not applied');
-    });
-  }
-
-  async consume(handleDigest: string): Promise<ConsumeResult> {
-    const key = dataKey(handleDigest);
-    return this.failAsStore(async () => {
-      const updated = await this.compareAndSet(
-        key,
-        (payload, revoked) => {
-          if (revoked !== null) return { write: false, drop: true, payload };
-          if (payload.consumed) return { write: false, payload };
-          return { write: true, payload: { ...payload, consumed: true } };
-        },
-        (payload) => revokedDataKey(payload.familyId),
+      const applied = await this.commit(
+        this.client.multi().set(key, JSON.stringify(toStoredGrant(grant)), ttl),
       );
-      if (updated === 'missing') return { status: 'missing' };
-      if (!updated.wrote) {
-        if (updated.drop) await this.commit(this.client.multi().del(key));
-        return { status: 'reused', record: toRecord(updated.payload) };
-      }
-      return { status: 'ok', record: toRecord(updated.payload) };
+      if (applied === null) throw new RefreshStoreError('Redis refresh insert was not applied');
     });
   }
 
-  async release(handleDigest: string): Promise<void> {
-    const key = dataKey(handleDigest);
-    await this.failAsStore(async () => {
-      await this.compareAndSet(key, (payload) => ({
-        write: true,
-        payload: { ...payload, consumed: false },
-      }));
-    });
-  }
-
-  async revokeFamily(familyId: string): Promise<void> {
-    const familyKey = familySetKey(familyId);
-    await this.failAsStore(async () => {
+  /**
+   * WATCH the grant key, read, decide, and write with MULTI/EXEC. A concurrent change
+   * makes EXEC return null, and the whole decision is retried against the new state.
+   */
+  async transact<T>(grantId: string, step: GrantStep<T>): Promise<T> {
+    return this.serialized(async () => {
+      const key = grantKey(grantId);
       for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt += 1) {
-        await this.watch(familyKey);
-        const members = await this.client.smembers(familyKey);
-        const multi = this.client.multi();
-        multi.set(revokedDataKey(familyId), '1', this.maxSessionSeconds);
-        if (members.length > 0) {
-          multi.del(...members.map((digest) => dataKey(digest)));
+        await this.watch(key);
+        const raw = await this.client.get(key);
+        const current = raw === null ? undefined : fromStoredGrant(grantId, parseGrant(raw));
+        const { update, result } = step(current);
+        const multi = this.writeFor(key, update, current);
+        if (multi === undefined) {
+          await this.unwatch();
+          return result;
         }
-        multi.del(familyKey);
-        const applied = await this.commit(multi);
-        if (applied !== null) return;
+        if ((await this.commit(multi)) !== null) return result;
       }
-      throw new RefreshStoreError('Redis refresh revoke was not applied');
+      throw new RefreshStoreError('Redis refresh grant update conflicted');
     });
   }
 
-  async delete(handleDigest: string): Promise<void> {
-    const key = dataKey(handleDigest);
-    await this.failAsStore(async () => {
-      const raw = await this.client.get(key);
-      const multi = this.client.multi();
-      if (raw !== null) {
-        const familyId = tryReadFamilyId(raw);
-        if (familyId !== undefined) multi.srem(familySetKey(familyId), handleDigest);
-      }
-      multi.del(key);
-      await this.commit(multi);
-    });
+  /** Builds the write for an update. Undefined means nothing to write. */
+  private writeFor(
+    key: string,
+    update: GrantUpdate,
+    current: RefreshGrant | undefined,
+  ): RedisMulti | undefined {
+    // A put or delete never creates a grant that is absent.
+    if (update.kind === 'keep' || current === undefined) return undefined;
+    if (update.kind === 'delete') return this.client.multi().del(key);
+    const ttl = ttlSeconds(effectiveExpiresAtMs(update.grant));
+    if (ttl <= 0) return this.client.multi().del(key);
+    return this.client.multi().set(key, JSON.stringify(toStoredGrant(update.grant)), ttl);
   }
 
   /**
    * One Redis connection cannot interleave two WATCH/MULTI transactions.
    * Serialize them in-process. Other replicas still rely on WATCH.
    */
-  private async failAsStore<T>(fn: () => Promise<T>): Promise<T> {
+  private serialized<T>(fn: () => Promise<T>): Promise<T> {
     const run = this.chain.then(() =>
       wrapStoreError('Redis refresh store request failed', async () => {
         if (this.dirtyWatch) await this.unwatch();
@@ -206,9 +142,9 @@ class RedisRefreshStore implements RefreshStore {
     return run;
   }
 
-  private async watch(...keys: string[]): Promise<void> {
+  private async watch(key: string): Promise<void> {
     this.dirtyWatch = true;
-    await this.client.watch(...keys);
+    await this.client.watch(key);
   }
 
   private async unwatch(): Promise<void> {
@@ -226,57 +162,6 @@ class RedisRefreshStore implements RefreshStore {
       }
     }
     return result;
-  }
-
-  private async compareAndSet(
-    key: string,
-    decide: RedisDecide,
-    relatedKey?: (payload: RedisPayload) => string,
-  ): Promise<'missing' | { payload: RedisPayload; wrote: boolean; drop?: boolean }> {
-    for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt += 1) {
-      const decision = await this.readForUpdate(key, decide, relatedKey);
-      if (decision === 'missing') return 'missing';
-      if (!decision.write) {
-        return { payload: decision.payload, wrote: false, drop: decision.drop };
-      }
-      const stored = await this.writePayload(key, decision.payload);
-      if (stored) return { payload: decision.payload, wrote: true };
-    }
-    throw new RefreshStoreError('Redis refresh update conflicted');
-  }
-
-  private async readForUpdate(
-    key: string,
-    decide: RedisDecide,
-    relatedKey?: (payload: RedisPayload) => string,
-  ): Promise<RedisUpdateDecision | 'missing'> {
-    await this.watch(key);
-    const raw = await this.client.get(key);
-    if (raw === null) {
-      await this.unwatch();
-      return 'missing';
-    }
-    const payload = parsePayload(raw);
-    const extra = relatedKey?.(payload);
-    if (extra !== undefined) await this.watch(extra);
-    const related = extra === undefined ? null : await this.client.get(extra);
-    const decision = decide(payload, related);
-    if (!decision.write) await this.unwatch();
-    return decision;
-  }
-
-  /** Keeps a consumed payload until the grant applies the session cap. */
-  private async writePayload(key: string, payload: RedisPayload): Promise<boolean> {
-    const ttl = Math.max(1, this.ttlSeconds(payload.firstIssuedAtMs));
-    const result = await this.commit(this.client.multi().set(key, JSON.stringify(payload), ttl));
-    return result !== null;
-  }
-
-  /** Seconds until the session cap. Zero means the cap has already passed. */
-  private ttlSeconds(firstIssuedAtMs: number): number {
-    const remainingMs = sessionEndMs(firstIssuedAtMs, this.maxSessionSeconds) - Date.now();
-    if (remainingMs <= 0) return 0;
-    return Math.ceil(remainingMs / 1000);
   }
 }
 
@@ -297,29 +182,15 @@ function asRedisCommandClient(client: Redis): RedisCommandClient {
       return client.unwatch();
     },
     get: (key) => client.get(key),
-    smembers: (key) => client.smembers(key),
     multi() {
       const pending = client.multi();
       const wrapped: RedisMulti = {
         set(key, value, expirySeconds) {
-          if (expirySeconds === undefined) pending.set(key, value);
-          else pending.set(key, value, 'EX', expirySeconds);
+          pending.set(key, value, 'EX', expirySeconds);
           return wrapped;
         },
-        sadd(key, member) {
-          pending.sadd(key, member);
-          return wrapped;
-        },
-        srem(key, member) {
-          pending.srem(key, member);
-          return wrapped;
-        },
-        expire(key, seconds) {
-          pending.expire(key, seconds);
-          return wrapped;
-        },
-        del(...keys) {
-          pending.del(...keys);
+        del(key) {
+          pending.del(key);
           return wrapped;
         },
         async exec() {
@@ -336,73 +207,23 @@ function asRedisCommandClient(client: Redis): RedisCommandClient {
   };
 }
 
-function tryReadFamilyId(raw: string): string | undefined {
-  try {
-    return parsePayload(raw).familyId;
-  } catch {
-    return undefined;
-  }
+function grantKey(grantId: string): string {
+  return `${KEY_PREFIX}${grantId}`;
 }
 
-function dataKey(digest: string): string {
-  return `${DATA_PREFIX}${digest}`;
+/** Seconds until the effective expiry. Zero or less means the grant has already ended. */
+function ttlSeconds(effectiveAtMs: number): number {
+  const remainingMs = effectiveAtMs - Date.now();
+  if (remainingMs <= 0) return 0;
+  return Math.ceil(remainingMs / 1000);
 }
 
-function familySetKey(familyId: string): string {
-  return `${FAMILY_PREFIX}${familyId}`;
-}
-
-function revokedDataKey(familyId: string): string {
-  return `${REVOKED_PREFIX}${familyId}`;
-}
-
-function toPayload(record: RefreshStoreRecord, consumed: boolean): RedisPayload {
-  return {
-    familyId: record.familyId,
-    firstIssuedAtMs: record.firstIssuedAtMs,
-    clientId: record.clientId,
-    resource: record.resource,
-    scope: record.scope ?? null,
-    encryptedRefreshToken: record.encryptedRefreshToken,
-    consumed,
-  };
-}
-
-function toRecord(payload: RedisPayload): RefreshStoreRecord {
-  return {
-    familyId: payload.familyId,
-    firstIssuedAtMs: payload.firstIssuedAtMs,
-    clientId: payload.clientId,
-    resource: payload.resource,
-    scope: payload.scope ?? undefined,
-    encryptedRefreshToken: payload.encryptedRefreshToken,
-  };
-}
-
-function parsePayload(raw: string): RedisPayload {
+function parseGrant(raw: string) {
   let parsed: unknown;
   try {
     parsed = JSON.parse(raw);
   } catch (error) {
-    throw new RefreshStoreError('Invalid Redis refresh payload', { cause: error });
+    throw new RefreshStoreError('Invalid Redis refresh grant', { cause: error });
   }
-  if (!isPayload(parsed)) {
-    throw new RefreshStoreError('Invalid Redis refresh payload');
-  }
-  return parsed;
-}
-
-function isPayload(value: unknown): value is RedisPayload {
-  if (typeof value !== 'object' || value === null) return false;
-  const record = value as Record<string, unknown>;
-  return (
-    typeof record.familyId === 'string' &&
-    typeof record.firstIssuedAtMs === 'number' &&
-    Number.isSafeInteger(record.firstIssuedAtMs) &&
-    typeof record.clientId === 'string' &&
-    typeof record.resource === 'string' &&
-    (record.scope === null || typeof record.scope === 'string') &&
-    typeof record.encryptedRefreshToken === 'string' &&
-    typeof record.consumed === 'boolean'
-  );
+  return parseStoredGrant(parsed);
 }

@@ -1,180 +1,185 @@
-import { createHash } from 'node:crypto';
-import { EventEmitter } from 'node:events';
-
 import { SecretString } from '@lightdash-tools/client';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
+import { decodeStoreKey } from '../../config/oauth-store-key.js';
+import { requirePublicUrl } from '../../config/public-url.js';
 import { makeTestMcpHttpConfig } from '../../config/test-mcp-http-config.js';
 
+import { decodeGrantToken } from './grant-token.js';
 import { verifyMcpAccessToken } from './mcp-access-token.js';
-import { encryptRefreshToken } from './refresh-crypto.js';
-import { digestOfRefreshToken, handleRefreshTokenGrant } from './refresh-grant.js';
+import { s256Challenge } from './pkce.js';
+import { handleRefreshTokenGrant } from './refresh-grant.js';
 import { InMemoryRefreshStore } from './refresh-store.js';
 import { createOAuthBroker } from './routes.js';
+import {
+  authorizeAndApprove,
+  completeCallback,
+  mockReq,
+  mockRes,
+  registerReq,
+  upstreamResponse,
+} from './test-broker-flow.js';
 
 import type { McpHttpConfig, OAuthRefreshConfig } from '../../config/load-mcp-config.js';
-import type { IncomingMessage, ServerResponse } from 'node:http';
+import type { OAuthClientPolicy } from '../../config/oauth-client-policy.js';
+import type { RefreshGrant } from './refresh-grant-state.js';
+
+const allowAll = (): boolean => true;
 
 const RESOURCE = 'https://mcp.example.com/semantic-layer/v1/mcp';
-
-function requireDigest(token: string): string {
-  const digest = digestOfRefreshToken(token);
-  if (!digest) throw new Error('malformed refresh token');
-  return digest;
-}
+const DAY_MS = 86_400_000;
 const STORE_KEY = Buffer.alloc(32, 5).toString('base64');
+const WRONG_BINDING = 'Refresh token does not match this client or resource';
 
 function refreshConfig(maxSessionSeconds = 86_400): OAuthRefreshConfig {
   return {
     kind: 'postgres',
     key: new SecretString(STORE_KEY),
     maxSessionSeconds,
+    accessMaxSeconds: 900,
     postgresUrl: new SecretString('postgres://refresh-flow.invalid/oauth'),
   };
 }
 
-function config(): McpHttpConfig {
+function config(policy?: OAuthClientPolicy): McpHttpConfig {
   return makeTestMcpHttpConfig({
     oauthClientId: 'ld-client',
     oauthClientSecret: new SecretString('ld-secret'),
     oauthRefresh: refreshConfig(),
     requiredScopes: [],
     scopesSupported: [],
+    ...(policy ? { oauthClientPolicy: policy } : {}),
   });
 }
 
-function mockRes(): ServerResponse & {
-  statusCode: number;
-  body: unknown;
-  headers: Record<string, unknown>;
-} {
-  const state = {
-    statusCode: 0,
-    body: undefined as unknown,
-    headers: {} as Record<string, unknown>,
-  };
-  const res = {
-    get statusCode() {
-      return state.statusCode;
-    },
-    get body() {
-      return state.body;
-    },
-    get headers() {
-      return state.headers;
-    },
-    writeHead(code: number, headers?: Record<string, unknown>) {
-      state.statusCode = code;
-      state.headers = { ...state.headers, ...headers };
-      return res;
-    },
-    end(chunk?: Buffer | string) {
-      if (chunk !== undefined) {
-        const text = typeof chunk === 'string' ? chunk : chunk.toString('utf8');
-        state.body = JSON.parse(text) as unknown;
-      }
-      return res;
-    },
-  };
-  return res as unknown as ServerResponse & typeof state;
-}
+const REDIRECT_URI = 'http://127.0.0.1:8787/callback';
 
-function mockReq(method: string, url: string, body?: string): IncomingMessage {
-  const req = new EventEmitter() as EventEmitter & IncomingMessage;
-  req.method = method;
-  req.url = url;
-  req.headers = {
-    host: 'mcp.example.com',
-    ...(body !== undefined ? { 'content-type': 'application/x-www-form-urlencoded' } : {}),
-  };
-  queueMicrotask(() => {
-    if (body !== undefined) req.emit('data', Buffer.from(body, 'utf8'));
-    req.emit('end');
-  });
-  return req;
-}
-
-async function issueBrokerTokens(upstream: { access: string; refresh: string }): Promise<{
-  config: McpHttpConfig;
-  store: InMemoryRefreshStore;
-  accessToken: string;
-  refreshToken: string;
-}> {
-  const httpConfig = config();
-  const store = new InMemoryRefreshStore();
-  const broker = createOAuthBroker(httpConfig, undefined, store);
-  const redirectUri = 'http://127.0.0.1:8787/callback';
-  const verifier = 'test-verifier-value-1234567890';
-  const challenge = createHash('sha256').update(verifier).digest('base64url');
-
-  const registerRes = mockRes();
-  await broker.handle(
-    mockReq('POST', '/oauth/register', `redirect_uris=${encodeURIComponent(redirectUri)}`),
-    registerRes,
-    '/oauth/register',
-  );
-  const clientId = (registerRes.body as { client_id: string }).client_id;
-
-  const authorizeRes = mockRes();
-  await broker.handle(
-    mockReq(
-      'GET',
-      `/oauth/authorize?response_type=code&client_id=${encodeURIComponent(clientId)}` +
-        `&redirect_uri=${encodeURIComponent(redirectUri)}` +
-        `&code_challenge=${encodeURIComponent(challenge)}&code_challenge_method=S256` +
-        `&resource=${encodeURIComponent(RESOURCE)}`,
-    ),
-    authorizeRes,
-    '/oauth/authorize',
-  );
-  const brokerState = new URL(String(authorizeRes.headers.Location)).searchParams.get('state');
-
-  vi.stubGlobal(
-    'fetch',
-    vi.fn().mockResolvedValue({
-      ok: true,
-      json: async () => ({
-        access_token: upstream.access,
-        refresh_token: upstream.refresh,
-        expires_in: 3600,
-        token_type: 'Bearer',
-      }),
-    }),
-  );
-
-  const callbackRes = mockRes();
-  await broker.handle(
-    mockReq('GET', `/oauth/callback?code=upstream-code&state=${encodeURIComponent(brokerState!)}`),
-    callbackRes,
-    '/oauth/callback',
-  );
-  const code = new URL(String(callbackRes.headers.Location)).searchParams.get('code');
-
-  const tokenRes = mockRes();
+async function redeemCode(
+  broker: ReturnType<typeof createOAuthBroker>,
+  input: { clientId: string; code: string; verifier: string },
+  extra: Record<string, string> = {},
+): Promise<ReturnType<typeof mockRes>> {
+  const res = mockRes();
   await broker.handle(
     mockReq(
       'POST',
       '/oauth/token',
       new URLSearchParams({
         grant_type: 'authorization_code',
-        code: code!,
-        redirect_uri: redirectUri,
-        client_id: clientId,
-        code_verifier: verifier,
+        code: input.code,
+        redirect_uri: REDIRECT_URI,
+        client_id: input.clientId,
+        code_verifier: input.verifier,
         resource: RESOURCE,
+        ...extra,
       }).toString(),
     ),
-    tokenRes,
+    res,
     '/oauth/token',
   );
+  return res;
+}
+
+/** Registers (unless managed), approves consent and completes the Lightdash callback. */
+async function approvedCode(
+  upstreamBody: Record<string, unknown>,
+  options: { policy?: OAuthClientPolicy; managedClientId?: string } = {},
+): Promise<{
+  config: McpHttpConfig;
+  store: InMemoryRefreshStore;
+  broker: ReturnType<typeof createOAuthBroker>;
+  clientId: string;
+  code: string;
+  verifier: string;
+}> {
+  const httpConfig = config(options.policy);
+  const store = new InMemoryRefreshStore();
+  const broker = createOAuthBroker(httpConfig, undefined, store);
+  const verifier = 'test-verifier-value-1234567890-abcdefghijklmnop';
+
+  let clientId = options.managedClientId;
+  if (clientId === undefined) {
+    const registerRes = mockRes();
+    await broker.handle(registerReq(REDIRECT_URI), registerRes, '/oauth/register');
+    clientId = (registerRes.body as { client_id: string }).client_id;
+  }
+
+  const authorized = await authorizeAndApprove(
+    broker,
+    `/oauth/authorize?response_type=code&client_id=${encodeURIComponent(clientId)}` +
+      `&redirect_uri=${encodeURIComponent(REDIRECT_URI)}` +
+      `&code_challenge=${encodeURIComponent(s256Challenge(verifier))}&code_challenge_method=S256` +
+      `&resource=${encodeURIComponent(RESOURCE)}`,
+  );
+  vi.stubGlobal(
+    'fetch',
+    vi.fn().mockImplementation(async () => upstreamResponse(upstreamBody)),
+  );
+  const callbackRes = await completeCallback(broker, authorized);
+  const code = new URL(String(callbackRes.headers.Location)).searchParams.get('code')!;
+  return { config: httpConfig, store, broker, clientId, code, verifier };
+}
+
+async function issueBrokerTokens(
+  upstream: { access: string; refresh: string },
+  options: { policy?: OAuthClientPolicy; managedClientId?: string } = {},
+): Promise<{
+  config: McpHttpConfig;
+  store: InMemoryRefreshStore;
+  accessToken: string;
+  refreshToken: string;
+  clientId: string;
+  code: string;
+  verifier: string;
+  broker: ReturnType<typeof createOAuthBroker>;
+}> {
+  const flow = await approvedCode(
+    {
+      access_token: upstream.access,
+      refresh_token: upstream.refresh,
+      expires_in: 3600,
+      token_type: 'Bearer',
+    },
+    options,
+  );
+  const tokenRes = await redeemCode(flow.broker, flow);
   expect(tokenRes.statusCode).toBe(200);
   const body = tokenRes.body as { access_token: string; refresh_token: string };
-  return {
-    config: httpConfig,
-    store,
-    accessToken: body.access_token,
-    refreshToken: body.refresh_token,
-  };
+  return { ...flow, accessToken: body.access_token, refreshToken: body.refresh_token };
+}
+
+type Issued = Awaited<ReturnType<typeof issueBrokerTokens>>;
+
+/** The grant id is only inside the encrypted token, so tests decode it with the store key. */
+function grantIdOf(issued: Issued): string {
+  return decodeGrantToken(
+    decodeStoreKey(STORE_KEY),
+    issued.refreshToken,
+    requirePublicUrl(issued.config, 'test'),
+  ).grantId;
+}
+
+/** Rewrites the stored grant directly, as a database write would. */
+async function tamper(
+  issued: Issued,
+  mutate: (grant: RefreshGrant) => RefreshGrant,
+): Promise<void> {
+  await issued.store.transact(grantIdOf(issued), (current) => {
+    if (current === undefined) throw new Error('no grant to tamper with');
+    return { update: { kind: 'put', grant: mutate(current) }, result: undefined };
+  });
+}
+
+function refreshWithToken(issued: Issued, refreshToken: string, nowMs?: number) {
+  return handleRefreshTokenGrant({
+    clientAdmitted: allowAll,
+    config: issued.config,
+    refreshStore: issued.store,
+    refreshToken,
+    clientId: issued.clientId,
+    resource: RESOURCE,
+    ...(nowMs === undefined ? {} : { nowMs }),
+  });
 }
 
 describe('oauth refresh flow', () => {
@@ -193,15 +198,14 @@ describe('oauth refresh flow', () => {
     });
 
     const fetchMock = vi.mocked(fetch);
-    fetchMock.mockResolvedValue({
-      ok: true,
-      json: async () => ({
+    fetchMock.mockImplementation(async () =>
+      upstreamResponse({
         access_token: 'ld-access-2',
         refresh_token: 'ld-refresh-2',
         expires_in: 1800,
         token_type: 'Bearer',
       }),
-    } as Response);
+    );
 
     const broker = createOAuthBroker(issued.config, undefined, issued.store);
     const refreshRes = mockRes();
@@ -212,6 +216,7 @@ describe('oauth refresh flow', () => {
         new URLSearchParams({
           grant_type: 'refresh_token',
           refresh_token: issued.refreshToken,
+          client_id: issued.clientId,
           resource: RESOURCE,
         }).toString(),
       ),
@@ -234,6 +239,7 @@ describe('oauth refresh flow', () => {
     expect(String(sent)).toContain('grant_type=refresh_token');
     expect(String(sent)).toContain('refresh_token=ld-refresh-1');
 
+    // The first generation is spent: presenting it again is reuse and ends the grant.
     const replay = mockRes();
     await broker.handle(
       mockReq(
@@ -242,6 +248,7 @@ describe('oauth refresh flow', () => {
         new URLSearchParams({
           grant_type: 'refresh_token',
           refresh_token: issued.refreshToken,
+          client_id: issued.clientId,
           resource: RESOURCE,
         }).toString(),
       ),
@@ -259,6 +266,7 @@ describe('oauth refresh flow', () => {
         new URLSearchParams({
           grant_type: 'refresh_token',
           refresh_token: rotated.refresh_token,
+          client_id: issued.clientId,
           resource: RESOURCE,
         }).toString(),
       ),
@@ -268,132 +276,271 @@ describe('oauth refresh flow', () => {
     expect(afterReuse.statusCode).toBe(400);
   });
 
-  it('keeps the handle when Lightdash is unavailable and rejects it after the session cap', async () => {
+  it('keeps the grant when Lightdash never received the request', async () => {
     const issued = await issueBrokerTokens({ access: 'ld-access', refresh: 'ld-refresh-1' });
+    const refused = Object.assign(new Error('connect ECONNREFUSED'), { code: 'ECONNREFUSED' });
     vi.stubGlobal(
       'fetch',
-      vi.fn().mockResolvedValue({
-        ok: false,
-        status: 503,
-        text: async () => 'unavailable',
-      }),
+      vi.fn().mockRejectedValue(Object.assign(new TypeError('fetch failed'), { cause: refused })),
     );
 
-    const broker = createOAuthBroker(issued.config, undefined, issued.store);
-    const unavailable = mockRes();
-    await broker.handle(
-      mockReq(
-        'POST',
-        '/oauth/token',
-        new URLSearchParams({
-          grant_type: 'refresh_token',
-          refresh_token: issued.refreshToken,
-          resource: RESOURCE,
-        }).toString(),
-      ),
-      unavailable,
-      '/oauth/token',
+    const refusedRes = await refreshWithToken(issued, issued.refreshToken);
+    expect(refusedRes.status).toBe(503);
+    expect(refusedRes.body.error_description).toBe('Upstream token refresh is unavailable');
+
+    // Nothing reached Lightdash, so the same token still works.
+    vi.stubGlobal(
+      'fetch',
+      vi
+        .fn()
+        .mockImplementation(async () =>
+          upstreamResponse({ access_token: 'ld-access-2', expires_in: 1800, token_type: 'Bearer' }),
+        ),
     );
-    expect(unavailable.statusCode).toBe(503);
-
-    const digest = requireDigest(issued.refreshToken);
-    const stored = await issued.store.consume(digest);
-    expect(stored.status).toBe('ok');
-    if (stored.status !== 'ok') return;
-    await issued.store.release(digest);
-
-    const expired = await handleRefreshTokenGrant({
-      config: { ...issued.config, oauthRefresh: refreshConfig(60) },
-      refreshStore: issued.store,
-      refreshToken: issued.refreshToken,
-      resource: RESOURCE,
-      nowMs: stored.record.firstIssuedAtMs + 61_000,
-    });
-    expect(expired.status).toBe(400);
-    expect(expired.body.error).toBe('invalid_grant');
-    expect(expired.body.error_description).toBe('Session expired. Log in again.');
+    const retried = await refreshWithToken(issued, issued.refreshToken);
+    expect(retried.status).toBe(200);
   });
 
-  it('drops the consumed handle when the broker token cannot be minted', async () => {
+  it('ends the session once the session cap has passed', async () => {
+    const issued = await issueBrokerTokens({ access: 'ld-access', refresh: 'ld-refresh-1' });
+    const fetchMock = vi.fn();
+    vi.stubGlobal('fetch', fetchMock);
+
+    const expired = await refreshWithToken(issued, issued.refreshToken, Date.now() + 2 * DAY_MS);
+    expect(expired.status).toBe(400);
+    expect(expired.body.error_description).toBe('Session expired. Log in again.');
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('rejects a replayed code without ending the session it minted', async () => {
+    const issued = await issueBrokerTokens({ access: 'ld-access', refresh: 'ld-refresh-1' });
+    const replay = await redeemCode(issued.broker, issued);
+    expect(replay.statusCode).toBe(400);
+    expect(replay.body).toMatchObject({
+      error: 'invalid_grant',
+      error_description: 'Invalid or expired code',
+    });
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockImplementation(async () =>
+        upstreamResponse({
+          access_token: 'ld-access-2',
+          refresh_token: 'ld-refresh-2',
+          expires_in: 1800,
+          token_type: 'Bearer',
+        }),
+      ),
+    );
+    const refreshed = await refreshWithToken(issued, issued.refreshToken);
+    expect(refreshed.status).toBe(200);
+  });
+
+  it('drops the grant when the broker token cannot be minted', async () => {
     const issued = await issueBrokerTokens({ access: 'ld-access', refresh: 'ld-refresh-1' });
     vi.stubGlobal(
       'fetch',
-      vi.fn().mockResolvedValue({
-        ok: true,
-        json: async () => ({
+      vi.fn().mockImplementation(async () =>
+        upstreamResponse({
           access_token: 'ld-access-2',
           refresh_token: 'ld-refresh-2',
           expires_in: 0,
           token_type: 'Bearer',
         }),
-      }),
+      ),
     );
 
-    const first = await handleRefreshTokenGrant({
-      config: issued.config,
-      refreshStore: issued.store,
-      refreshToken: issued.refreshToken,
-      resource: RESOURCE,
-    });
+    const first = await refreshWithToken(issued, issued.refreshToken);
     expect(first.status).toBe(400);
 
-    const retry = await handleRefreshTokenGrant({
-      config: issued.config,
-      refreshStore: issued.store,
-      refreshToken: issued.refreshToken,
-      resource: RESOURCE,
-    });
+    const retry = await refreshWithToken(issued, issued.refreshToken);
     expect(retry.status).toBe(400);
     expect(retry.body.error_description).toBe('Invalid or expired refresh token');
   });
 
-  it('releases the handle on client_id or resource mismatch and accepts omitted resource', async () => {
+  it.each([
+    ['HTTP 503', () => upstreamResponse('unavailable', 503)],
+    ['HTTP 429', () => upstreamResponse('slow down', 429)],
+    ['malformed success', () => upstreamResponse('{"access_token": 42}')],
+  ])('ends the grant when the upstream outcome is unknown (%s)', async (_label, response) => {
+    const issued = await issueBrokerTokens({ access: 'ld-access', refresh: 'ld-refresh-1' });
+    const fetchMock = vi.fn().mockImplementation(async () => response());
+    vi.stubGlobal('fetch', fetchMock);
+
+    const first = await refreshWithToken(issued, issued.refreshToken);
+    expect(first.status).toBe(400);
+    expect(first.body.error_description).toBe('Upstream refresh outcome is unknown. Log in again.');
+
+    // No second exchange with a refresh token Lightdash may already have rotated.
+    const retry = await refreshWithToken(issued, issued.refreshToken);
+    expect(retry.status).toBe(400);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ['client_id', { clientId: 'other-client', resource: RESOURCE }],
+    [
+      'resource',
+      { clientId: undefined, resource: 'https://mcp.example.com/content-reader/v1/mcp' },
+    ],
+  ])(
+    'leaves the grant unchanged when a refresh presents the wrong %s',
+    async (_label, presented) => {
+      const issued = await issueBrokerTokens({ access: 'ld-access', refresh: 'ld-refresh-1' });
+      const fetchMock = vi
+        .fn()
+        .mockImplementation(async () =>
+          upstreamResponse({ access_token: 'ld-access-2', expires_in: 1800, token_type: 'Bearer' }),
+        );
+      vi.stubGlobal('fetch', fetchMock);
+
+      const wrong = await handleRefreshTokenGrant({
+        clientAdmitted: allowAll,
+        config: issued.config,
+        refreshStore: issued.store,
+        refreshToken: issued.refreshToken,
+        clientId: presented.clientId ?? issued.clientId,
+        resource: presented.resource,
+      });
+      expect(wrong).toEqual({
+        status: 400,
+        body: { error: 'invalid_grant', error_description: WRONG_BINDING },
+      });
+      expect(fetchMock).not.toHaveBeenCalled();
+
+      // The rightful client still holds a usable grant.
+      const owner = await refreshWithToken(issued, issued.refreshToken);
+      expect(owner.status).toBe(200);
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it('rejects a refresh without resource, or with a scope, before touching the grant', async () => {
     const issued = await issueBrokerTokens({ access: 'ld-access', refresh: 'ld-refresh-1' });
     const broker = createOAuthBroker(issued.config, undefined, issued.store);
-
-    const badClient = mockRes();
-    await broker.handle(
-      mockReq(
-        'POST',
-        '/oauth/token',
-        new URLSearchParams({
-          grant_type: 'refresh_token',
-          refresh_token: issued.refreshToken,
-          client_id: 'other-client',
-          resource: RESOURCE,
-        }).toString(),
-      ),
-      badClient,
-      '/oauth/token',
-    );
-    expect(badClient.statusCode).toBe(400);
-    expect((badClient.body as { error_description: string }).error_description).toBe(
-      'client_id mismatch',
-    );
-
-    const badResource = await handleRefreshTokenGrant({
-      config: issued.config,
-      refreshStore: issued.store,
-      refreshToken: issued.refreshToken,
-      resource: 'https://mcp.example.com/content-reader/v1/mcp',
-    });
-    expect(badResource.status).toBe(400);
-    expect(badResource.body.error_description).toBe('resource mismatch');
-
     vi.stubGlobal(
       'fetch',
-      vi.fn().mockResolvedValue({
-        ok: true,
-        json: async () => ({
+      vi.fn().mockImplementation(async () =>
+        upstreamResponse({
           access_token: 'ld-access-2',
           refresh_token: 'ld-refresh-2',
           expires_in: 1800,
           token_type: 'Bearer',
         }),
-      }),
+      ),
     );
 
-    const okOmittedResource = mockRes();
+    const post = async (params: Record<string, string>) => {
+      const res = mockRes();
+      await broker.handle(
+        mockReq(
+          'POST',
+          '/oauth/token',
+          new URLSearchParams({ grant_type: 'refresh_token', ...params }).toString(),
+        ),
+        res,
+        '/oauth/token',
+      );
+      return res;
+    };
+
+    const omitted = await post({ refresh_token: issued.refreshToken, client_id: issued.clientId });
+    expect(omitted.statusCode).toBe(400);
+    expect((omitted.body as { error: string }).error).toBe('invalid_request');
+
+    const scoped = await post({
+      refresh_token: issued.refreshToken,
+      client_id: issued.clientId,
+      resource: RESOURCE,
+      scope: 'mcp:read',
+    });
+    expect(scoped.statusCode).toBe(400);
+    expect((scoped.body as { error: string }).error).toBe('invalid_scope');
+
+    const ok = await post({
+      refresh_token: issued.refreshToken,
+      client_id: issued.clientId,
+      resource: RESOURCE,
+    });
+    expect(ok.statusCode).toBe(200);
+    expect(ok.headers['Cache-Control']).toBe('no-store');
+  });
+
+  it('keeps the upstream refresh token when Lightdash omits a new one (RFC 6749 §6)', async () => {
+    const issued = await issueBrokerTokens({ access: 'ld-access', refresh: 'ld-refresh-1' });
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockImplementation(async () =>
+        upstreamResponse({
+          access_token: 'ld-access-2',
+          expires_in: 1800,
+          token_type: 'Bearer',
+        }),
+      ),
+    );
+
+    const first = await refreshWithToken(issued, issued.refreshToken);
+    expect(first.status).toBe(200);
+    const next = (first.body as { refresh_token: string }).refresh_token;
+    expect(next).not.toBe(issued.refreshToken);
+
+    const second = await refreshWithToken(issued, next);
+    expect(second.status).toBe(200);
+    const fetchMock = vi.mocked(fetch);
+    const calls = fetchMock.mock.calls;
+    const sent = new URLSearchParams(String(calls[calls.length - 1][1]!.body));
+    expect(sent.get('refresh_token')).toBe('ld-refresh-1');
+  });
+
+  it('ends a grant whose stored credential was replaced', async () => {
+    const issued = await issueBrokerTokens({ access: 'ld-access', refresh: 'ld-refresh-1' });
+    const fetchMock = vi.fn();
+    vi.stubGlobal('fetch', fetchMock);
+    await tamper(issued, (grant) => ({ ...grant, encryptedRefreshToken: 'not-a-ciphertext' }));
+
+    const forged = await refreshWithToken(issued, issued.refreshToken);
+    expect(forged.status).toBe(400);
+    expect(forged.body.error_description).toBe('Invalid refresh token');
+    expect(fetchMock).not.toHaveBeenCalled();
+
+    const after = await refreshWithToken(issued, issued.refreshToken);
+    expect(after.body.error_description).toBe('Invalid or expired refresh token');
+  });
+
+  it('rejects a stored session end that was extended', async () => {
+    const issued = await issueBrokerTokens({ access: 'ld-access', refresh: 'ld-refresh-1' });
+    let originalEnd = 0;
+    await tamper(issued, (grant) => {
+      originalEnd = grant.expiresAtMs;
+      return {
+        ...grant,
+        expiresAtMs: grant.expiresAtMs + DAY_MS,
+        idleExpiresAtMs: grant.idleExpiresAtMs + DAY_MS,
+      };
+    });
+
+    // The row now claims more time, but the credential is bound to the original end.
+    const extended = await refreshWithToken(issued, issued.refreshToken, originalEnd + 1_000);
+    expect(extended.status).toBe(400);
+    expect(extended.body.error_description).toBe('Invalid refresh token');
+  });
+});
+
+describe('refresh follows the current client policy', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  });
+
+  const managed = {
+    clientId: 'claude-code',
+    clientName: 'Claude Code',
+    redirectUris: [REDIRECT_URI],
+  };
+
+  async function refreshWith(policy: OAuthClientPolicy, issued: Issued) {
+    const broker = createOAuthBroker(config(policy), undefined, issued.store);
+    const res = mockRes();
     await broker.handle(
       mockReq(
         'POST',
@@ -401,96 +548,101 @@ describe('oauth refresh flow', () => {
         new URLSearchParams({
           grant_type: 'refresh_token',
           refresh_token: issued.refreshToken,
+          client_id: issued.clientId,
+          resource: RESOURCE,
         }).toString(),
       ),
-      okOmittedResource,
+      res,
       '/oauth/token',
     );
-    expect(okOmittedResource.statusCode).toBe(200);
-    expect(okOmittedResource.headers['Cache-Control']).toBe('no-store');
+    return res;
+  }
+
+  it('stops a removed managed client from renewing even with dynamic registration on', async () => {
+    const issued = await issueBrokerTokens(
+      { access: 'ld-access', refresh: 'ld-refresh-1' },
+      {
+        policy: { dynamicRegistration: true, managedClients: [managed] },
+        managedClientId: 'claude-code',
+      },
+    );
+    const fetchMock = vi.fn();
+    vi.stubGlobal('fetch', fetchMock);
+
+    const res = await refreshWith({ dynamicRegistration: true, managedClients: [] }, issued);
+    expect(res.statusCode).toBe(400);
+    expect(res.body).toMatchObject({ error: 'invalid_grant' });
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 
-  it('drops the handle when upstream does not return a rotated refresh token', async () => {
+  it('stops a dynamic client from renewing once dynamic registration is off', async () => {
     const issued = await issueBrokerTokens({ access: 'ld-access', refresh: 'ld-refresh-1' });
+    const fetchMock = vi.fn();
+    vi.stubGlobal('fetch', fetchMock);
+
+    const res = await refreshWith(
+      { dynamicRegistration: false, managedClients: [managed] },
+      issued,
+    );
+    expect(res.statusCode).toBe(400);
+    expect(res.body).toMatchObject({ error: 'invalid_grant' });
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('keeps renewing a managed client that is still configured', async () => {
+    const policy = { dynamicRegistration: false, managedClients: [managed] };
+    const issued = await issueBrokerTokens(
+      { access: 'ld-access', refresh: 'ld-refresh-1' },
+      { policy, managedClientId: 'claude-code' },
+    );
     vi.stubGlobal(
       'fetch',
-      vi.fn().mockResolvedValue({
-        ok: true,
-        json: async () => ({
+      vi.fn().mockResolvedValue(
+        upstreamResponse({
           access_token: 'ld-access-2',
+          refresh_token: 'ld-refresh-2',
           expires_in: 1800,
           token_type: 'Bearer',
         }),
-      }),
+      ),
     );
 
-    const failed = await handleRefreshTokenGrant({
-      config: issued.config,
-      refreshStore: issued.store,
-      refreshToken: issued.refreshToken,
-      resource: RESOURCE,
-    });
-    expect(failed.status).toBe(400);
-    expect(failed.body.error_description).toBe('Upstream refresh did not rotate the refresh token');
+    const res = await refreshWith(policy, issued);
+    expect(res.statusCode).toBe(200);
+  });
+});
+
+describe('authorization code exchange', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
   });
 
-  it('does not revoke another family when a store row is forged', async () => {
-    const issued = await issueBrokerTokens({ access: 'ld-access', refresh: 'ld-refresh-1' });
-    const attackerHandle = 'attacker-chosen-handle';
-    const victimDigest = requireDigest(issued.refreshToken);
-    const attackerDigest = requireDigest(`ldmcpr1.${attackerHandle}`);
-    const victim = await issued.store.consume(victimDigest);
-    expect(victim.status).toBe('ok');
-    if (victim.status !== 'ok') return;
-    await issued.store.release(victimDigest);
-
-    await issued.store.put(attackerDigest, {
-      ...victim.record,
-      encryptedRefreshToken: 'not-a-ciphertext',
+  it('ignores a scope parameter, which RFC 6749 §4.1.3 does not define (§3.2)', async () => {
+    const flow = await approvedCode({
+      access_token: 'ld-access',
+      refresh_token: 'ld-refresh-1',
+      expires_in: 3600,
+      token_type: 'Bearer',
     });
-
-    const forged = await handleRefreshTokenGrant({
-      config: issued.config,
-      refreshStore: issued.store,
-      refreshToken: `ldmcpr1.${attackerHandle}`,
-      resource: RESOURCE,
-    });
-    expect(forged.status).toBe(400);
-    expect(forged.body.error).toBe('invalid_grant');
-
-    const stillThere = await issued.store.consume(victimDigest);
-    expect(stillThere.status).toBe('ok');
+    const res = await redeemCode(flow.broker, flow, { scope: 'mcp:write' });
+    expect(res.statusCode).toBe(200);
+    expect(res.body).not.toHaveProperty('scope');
   });
 
-  it('rejects a store row whose session start was extended', async () => {
-    const issued = await issueBrokerTokens({ access: 'ld-access', refresh: 'ld-refresh-1' });
-    const digest = requireDigest(issued.refreshToken);
-    const stored = await issued.store.consume(digest);
-    expect(stored.status).toBe('ok');
-    if (stored.status !== 'ok') return;
-
-    const extendedAt = stored.record.firstIssuedAtMs + 86_400_000;
-    await issued.store.put(digest, {
-      ...stored.record,
-      firstIssuedAtMs: extendedAt,
-      encryptedRefreshToken: encryptRefreshToken(Buffer.from(STORE_KEY, 'base64'), 'ld-refresh-1', {
-        handleDigest: digest,
-        familyId: stored.record.familyId,
-        clientId: stored.record.clientId,
-        resource: stored.record.resource,
-        scope: stored.record.scope,
-        firstIssuedAtMs: stored.record.firstIssuedAtMs,
-      }),
+  it('stores no refresh grant when the access token cannot be issued', async () => {
+    const flow = await approvedCode({
+      access_token: 'ld-access',
+      refresh_token: 'ld-refresh-1',
+      expires_in: 1,
+      token_type: 'Bearer',
     });
+    const insert = vi.spyOn(flow.store, 'insert');
+    vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 5_000);
 
-    const extended = await handleRefreshTokenGrant({
-      config: issued.config,
-      refreshStore: issued.store,
-      refreshToken: issued.refreshToken,
-      resource: RESOURCE,
-      nowMs: extendedAt + 1_000,
-    });
-    expect(extended.status).toBe(400);
-    expect(extended.body.error_description).toBe('Invalid refresh token');
+    const res = await redeemCode(flow.broker, flow);
+    expect(res.statusCode).toBe(400);
+    expect(res.body).toMatchObject({ error: 'invalid_grant' });
+    expect(insert).not.toHaveBeenCalled();
   });
 });

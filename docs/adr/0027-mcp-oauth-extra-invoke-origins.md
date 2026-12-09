@@ -4,7 +4,7 @@ Date: 2026-08-20
 
 ## Status
 
-Accepted
+Superseded by [40. MCP OAuth broker consent policy and fail-closed refresh](0040-mcp-oauth-broker-consent-policy-and-fail-closed-refresh.md): extra invoke origins are removed; one origin serves the issuer and the MCP resources (decision 10).
 
 Amends [7. MCP HTTP transport, OAuth broker, SDK v2](0007-mcp-http-transport-auth-modes-sdk-v2.md)
 

@@ -1,10 +1,4 @@
-import {
-  createServer,
-  request as httpRequest,
-  type IncomingHttpHeaders,
-  type Server,
-  type ServerResponse,
-} from 'node:http';
+import { createServer, type Server, type ServerResponse } from 'node:http';
 
 import { SecretString } from '@lightdash-tools/client';
 
@@ -18,7 +12,6 @@ import type { AddressInfo } from 'node:net';
 // them directly after ADR-0026; tests wrap them in broker-issued MCP access tokens.
 export const TOKEN_A = scopedAccessToken('mcp:read mcp:write', 'token-a');
 export const TOKEN_B = scopedAccessToken('mcp:read mcp:write', 'token-b');
-export const TOKEN_READ_ONLY = scopedAccessToken('mcp:read', 'token-read-only');
 export const OPAQUE_TOKEN_A = 'opaque-token-user-a';
 
 const USER_A = { userUuid: 'user-a-uuid', email: 'a@example.com', organizationUuid: 'org-a-uuid' };
@@ -88,7 +81,6 @@ export async function startMockLightdashServer(): Promise<MockLightdashServer> {
   const users = new Map<string, MockUser>([
     [TOKEN_A, USER_A],
     [TOKEN_B, USER_B],
-    [TOKEN_READ_ONLY, USER_A],
     [OPAQUE_TOKEN_A, USER_A],
   ]);
 
@@ -173,64 +165,15 @@ export function baseOAuthConfig(
 export function brokerAccessToken(
   mcpBaseUrl: string,
   lightdashAccessToken: string,
-  options: { path?: string; scope?: string } = {},
+  options: { path?: string } = {},
 ): string {
   const path = options.path ?? '/semantic-layer/v1/mcp';
   return mintMcpAccessToken(baseOAuthConfig('https://lightdash.invalid'), {
     lightdashAccessToken,
     clientId: 'integration-test-client',
     resource: `${mcpBaseUrl}${path}`,
-    scope: options.scope,
     expiresAtMs: Date.now() + 60_000,
   }).accessToken;
-}
-
-export function nodeRequest(options: {
-  baseUrl: string;
-  path: string;
-  method?: string;
-  headers?: Record<string, string>;
-  body?: string;
-}): Promise<{
-  status: number;
-  headers: IncomingHttpHeaders;
-  json: unknown;
-}> {
-  const url = new URL(options.path, options.baseUrl);
-  return new Promise((resolve, reject) => {
-    const req = httpRequest(
-      {
-        hostname: url.hostname,
-        port: url.port,
-        path: `${url.pathname}${url.search}`,
-        method: options.method ?? 'GET',
-        headers: options.headers,
-      },
-      (res) => {
-        const chunks: Buffer[] = [];
-        res.on('data', (chunk: Buffer) => chunks.push(chunk));
-        res.on('end', () => {
-          const text = Buffer.concat(chunks).toString('utf8');
-          let json: unknown = text;
-          try {
-            json = JSON.parse(text);
-          } catch {
-            // keep text
-          }
-          resolve({
-            status: res.statusCode ?? 0,
-            headers: res.headers,
-            json,
-          });
-        });
-      },
-    );
-    req.on('error', reject);
-    if (options.body !== undefined) {
-      req.write(options.body);
-    }
-    req.end();
-  });
 }
 
 export async function postMcp(

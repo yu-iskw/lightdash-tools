@@ -1,5 +1,7 @@
 import { createCipheriv, createDecipheriv, randomBytes } from 'node:crypto';
 
+import type { OAuthClientKind } from './refresh-grant-state.js';
+
 export class RefreshCryptoError extends Error {
   readonly cause?: unknown;
 
@@ -11,19 +13,22 @@ export class RefreshCryptoError extends Error {
 }
 
 const INVALID_PAYLOAD = 'Invalid encrypted refresh token';
-const AAD_PREFIX = 'lightdash-tools:oauth-refresh-token:v1';
+const AAD_PREFIX = 'lightdash-tools:oauth-refresh-token:v2';
 const IV_BYTES = 12;
 const AUTH_TAG_BYTES = 16;
 const KEY_BYTES = 32;
 
-/** Row fields bound into the AES-GCM tag so a ciphertext cannot be moved to another row. */
+/**
+ * Grant fields bound into the AES-GCM tag. A ciphertext cannot be moved to another
+ * grant, replayed at another generation, or reused after the session end is changed.
+ */
 export interface RefreshCipherContext {
-  handleDigest: string;
-  familyId: string;
+  grantId: string;
+  generation: number;
   clientId: string;
+  clientKind: OAuthClientKind;
   resource: string;
-  scope?: string;
-  firstIssuedAtMs: number;
+  expiresAtMs: number;
 }
 
 /** Encrypts one upstream refresh token. Output is `iv.ciphertext.tag`, base64url. */
@@ -71,12 +76,12 @@ export function decryptRefreshToken(
 function additionalData(context: RefreshCipherContext): Buffer {
   const fields = [
     AAD_PREFIX,
-    context.handleDigest,
-    context.familyId,
+    context.grantId,
+    String(context.generation),
     context.clientId,
+    context.clientKind,
     context.resource,
-    context.scope ?? '',
-    String(context.firstIssuedAtMs),
+    String(context.expiresAtMs),
   ];
   return Buffer.from(
     fields.map((field) => `${Buffer.byteLength(field, 'utf8')}:${field}`).join('\0'),

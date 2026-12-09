@@ -18,7 +18,7 @@ VARIABLES
     resurrected, \* put stored a new handle after that revoke
     entered,
     rotations,   \* 0..1
-    fault        \* "none" | "rejected" | "lost" | "crash" | "decrypt" | "lifetime" | "replay" | "outage"
+    fault        \* "none" | "rejected" | "lost" | "crash" | "decrypt" | "lifetime" | "binding" | "replay" | "outage"
 
 vars == <<slot, access, life, inflight, replay, reuseDone, resurrected, entered, rotations, fault>>
 
@@ -32,7 +32,7 @@ TypeOK ==
     /\ resurrected \in BOOLEAN
     /\ entered \in BOOLEAN
     /\ rotations \in 0..1
-    /\ fault \in {"none", "rejected", "lost", "crash", "decrypt", "lifetime", "replay", "outage"}
+    /\ fault \in {"none", "rejected", "lost", "crash", "decrypt", "lifetime", "binding", "replay", "outage"}
 
 \* mintMcpAccessToken caps exp at the session end, so a valid access token
 \* is still inside the cap.
@@ -42,7 +42,7 @@ AccessWithinSession == access = "valid" => life = "open"
 RotationLeavesOneLiveHandle ==
     replay = "spent" => slot = "live" /\ access = "valid" /\ ~inflight /\ rotations = 1
 
-\* refreshUpstream's retryable catch calls release. A 503 must not burn the handle
+\* refreshUpstream's not_dispatched branch calls release. A 503 must not burn the handle
 \* unless a reuse already revoked the family.
 OutageDoesNotBurn == fault /= "outage"
 
@@ -105,12 +105,17 @@ StoreUnavailable ==
     /\ ~inflight
     /\ UNCHANGED vars
 
-\* takeUsableRecord: resource mismatch, then release. The handle is usable again.
-WrongResource ==
+\* takeUsableRecord: client_id or resource mismatch after consume, then revokeFamily.
+\* The handle is not given back to whoever presented it.
+WrongBinding ==
     /\ slot = "live"
     /\ ~inflight
     /\ life = "open"
-    /\ UNCHANGED vars
+    /\ rotations = 0
+    /\ slot' = "gone"
+    /\ reuseDone' = TRUE
+    /\ fault' = "binding"
+    /\ UNCHANGED <<access, life, inflight, replay, resurrected, entered, rotations>>
 
 \* Ciphertext does not authenticate. Delete this row. Do not revoke the family.
 DecryptFails ==
@@ -145,7 +150,7 @@ BeginRefreshExpiredSession ==
     /\ fault' = "lifetime"
     /\ UNCHANGED <<access, life, inflight, replay, resurrected, entered, rotations>>
 
-\* refreshUpstream: isRetryableLightdashTokenError, then release.
+\* refreshUpstream: outcome not_dispatched (never reached Lightdash), then release.
 \* release restores the handle only when revokeFamily has not deleted it.
 UpstreamDown ==
     /\ inflight
@@ -157,7 +162,7 @@ UpstreamDown ==
             /\ fault' = "none"
     /\ UNCHANGED <<access, life, replay, reuseDone, resurrected, entered, rotations>>
 
-\* refreshUpstream: LightdashTokenRequestError, then delete of that handle.
+\* refreshUpstream: outcome rejected or unknown, then revokeFamily. The handle is gone.
 UpstreamRejects ==
     /\ inflight
     /\ inflight' = FALSE
@@ -232,7 +237,7 @@ Next ==
     \/ Expire
     \/ SessionEnds
     \/ StoreUnavailable
-    \/ WrongResource
+    \/ WrongBinding
     \/ DecryptFails
     \/ BeginRefresh
     \/ BeginRefreshExpiredSession

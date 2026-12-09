@@ -1,48 +1,36 @@
 import { Firestore } from '@google-cloud/firestore';
 
 import {
+  fromStoredGrant,
   ignoreRefreshStoreError,
+  parseStoredGrant,
   RefreshStoreError,
-  sessionEndMs,
+  toStoredGrant,
   withClose,
   wrapStoreError,
 } from '../refresh-store.js';
 
 import type { OAuthRefreshConfig } from '../../../config/load-mcp-config.js';
-import type { ConsumeResult, RefreshStore, RefreshStoreRecord } from '../refresh-store.js';
+import type { RefreshGrant } from '../refresh-grant-state.js';
+import type { GrantStep, RefreshStore, StoredGrant } from '../refresh-store.js';
 
-export interface RefreshDocument {
-  familyId: string;
-  firstIssuedAtMs: number;
-  clientId: string;
-  resource: string;
-  scope: string | null;
-  encryptedRefreshToken: string;
-  consumedAtMs: number | null;
-}
+const SWEEP_BATCH = 400;
 
 /** Transactional document API. Firestore and the conformance double both implement it. */
 export interface RefreshDocTransaction {
-  get(id: string): Promise<RefreshDocument | undefined>;
-  set(id: string, doc: RefreshDocument): Promise<void>;
+  get(id: string): Promise<StoredGrant | undefined>;
+  set(id: string, doc: StoredGrant): Promise<void>;
   delete(id: string): Promise<void>;
-  idsByFamily(familyId: string): Promise<string[]>;
 }
 
 export interface RefreshDocumentStore {
   runTransaction<T>(fn: (tx: RefreshDocTransaction) => Promise<T>): Promise<T>;
-  /** Deletes handle documents whose session start is before `beforeMs`. */
+  /** Deletes grant documents whose effective expiry is before `beforeMs`. */
   deleteExpired(beforeMs: number): Promise<void>;
 }
 
-const REVOKED_PREFIX = 'revoked:';
-const REVOKE_BATCH = 400;
-
-export function createFirestoreRefreshStore(
-  documents: RefreshDocumentStore,
-  options: { maxSessionSeconds: number },
-): RefreshStore {
-  return new FirestoreRefreshStore(documents, options.maxSessionSeconds);
+export function createFirestoreRefreshStore(documents: RefreshDocumentStore): RefreshStore {
+  return new FirestoreRefreshStore(documents);
 }
 
 export async function openFirestoreRefreshStore(
@@ -59,7 +47,6 @@ export async function openFirestoreRefreshStore(
   }
   const store = createFirestoreRefreshStore(
     createFirestoreDocumentStore(db, config.firestoreCollection),
-    { maxSessionSeconds: config.maxSessionSeconds },
   );
   return withClose(store, () => db.terminate());
 }
@@ -73,7 +60,7 @@ function createFirestoreDocumentStore(db: Firestore, collectionName: string): Re
           async get(id) {
             const snap = await tx.get(collection.doc(id));
             if (!snap.exists) return undefined;
-            return parseDocument(snap.data());
+            return parseStoredGrant(snap.data());
           },
           async set(id, doc) {
             tx.set(collection.doc(id), doc);
@@ -81,19 +68,13 @@ function createFirestoreDocumentStore(db: Firestore, collectionName: string): Re
           async delete(id) {
             tx.delete(collection.doc(id));
           },
-          async idsByFamily(familyId) {
-            const snap = await tx.get(
-              collection.where('familyId', '==', familyId).limit(REVOKE_BATCH),
-            );
-            return snap.docs.map((doc) => doc.id);
-          },
         }),
       );
     },
     async deleteExpired(beforeMs) {
       const snap = await collection
-        .where('firstIssuedAtMs', '<', beforeMs)
-        .limit(REVOKE_BATCH)
+        .where('effectiveExpiresAtMs', '<', beforeMs)
+        .limit(SWEEP_BATCH)
         .get();
       if (snap.empty) return;
       const batch = db.batch();
@@ -104,78 +85,35 @@ function createFirestoreDocumentStore(db: Firestore, collectionName: string): Re
 }
 
 class FirestoreRefreshStore implements RefreshStore {
-  constructor(
-    private readonly documents: RefreshDocumentStore,
-    private readonly maxSessionSeconds: number,
-  ) {}
+  constructor(private readonly documents: RefreshDocumentStore) {}
 
-  async put(handleDigest: string, record: RefreshStoreRecord): Promise<void> {
-    if (Date.now() > sessionEndMs(record.firstIssuedAtMs, this.maxSessionSeconds)) {
-      throw new RefreshStoreError('Refresh session has ended');
-    }
-    await ignoreRefreshStoreError(this.sweep());
+  async insert(grant: RefreshGrant): Promise<void> {
     await this.failAsStore(async () => {
-      await this.documents.runTransaction(async (tx) => {
-        const revoked = await tx.get(revokedDocId(record.familyId));
-        if (revoked) throw new RefreshStoreError('Refresh family is revoked');
-        await tx.set(handleDigest, toDocument(record, null));
-      });
-    });
-  }
-
-  async consume(handleDigest: string): Promise<ConsumeResult> {
-    return this.failAsStore(async () => {
-      const result = await this.documents.runTransaction(async (tx) => {
-        const doc = await tx.get(handleDigest);
-        if (!doc) return { status: 'missing' as const };
-        const revoked = await tx.get(revokedDocId(doc.familyId));
-        if (revoked) {
-          await tx.delete(handleDigest);
-          return { status: 'reused' as const, record: toRecord(doc) };
-        }
-        if (doc.consumedAtMs !== null) {
-          return { status: 'reused' as const, record: toRecord(doc) };
-        }
-        await tx.set(handleDigest, { ...doc, consumedAtMs: Date.now() });
-        return { status: 'ok' as const, record: toRecord(doc) };
-      });
+      // Sweeping is best effort; a failed sweep must not block a new session.
       await ignoreRefreshStoreError(this.sweep());
-      return result;
-    });
-  }
-
-  async release(handleDigest: string): Promise<void> {
-    await this.failAsStore(() =>
-      this.documents.runTransaction(async (tx) => {
-        const doc = await tx.get(handleDigest);
-        if (!doc) return;
-        await tx.set(handleDigest, { ...doc, consumedAtMs: null });
-      }),
-    );
-  }
-
-  async revokeFamily(familyId: string): Promise<void> {
-    await this.failAsStore(async () => {
       await this.documents.runTransaction(async (tx) => {
-        await tx.set(revokedDocId(familyId), tombstone(familyId));
+        if ((await tx.get(grant.id)) !== undefined) {
+          throw new RefreshStoreError('Refresh grant already exists');
+        }
+        await tx.set(grant.id, toStoredGrant(grant));
       });
-      for (;;) {
-        const deleted = await this.documents.runTransaction(async (tx) => {
-          const ids = await tx.idsByFamily(familyId);
-          const batch = ids.slice(0, REVOKE_BATCH);
-          for (const id of batch) await tx.delete(id);
-          return batch.length;
-        });
-        if (deleted === 0) break;
-      }
     });
-    await ignoreRefreshStoreError(this.sweep());
   }
 
-  async delete(handleDigest: string): Promise<void> {
-    await this.failAsStore(() =>
+  /** Firestore re-runs the callback on contention, so the step must stay pure. */
+  async transact<T>(grantId: string, step: GrantStep<T>): Promise<T> {
+    return this.failAsStore(() =>
       this.documents.runTransaction(async (tx) => {
-        await tx.delete(handleDigest);
+        const stored = await tx.get(grantId);
+        const current = stored === undefined ? undefined : fromStoredGrant(grantId, stored);
+        const { update, result } = step(current);
+        if (current !== undefined && update.kind === 'put') {
+          await tx.set(grantId, toStoredGrant(update.grant));
+        }
+        if (current !== undefined && update.kind === 'delete') {
+          await tx.delete(grantId);
+        }
+        return result;
       }),
     );
   }
@@ -185,74 +123,8 @@ class FirestoreRefreshStore implements RefreshStore {
   }
 
   private sweep(): Promise<void> {
-    const cutoff = Date.now() - this.maxSessionSeconds * 1000;
     return wrapStoreError('Firestore refresh sweep failed', () =>
-      this.documents.deleteExpired(cutoff),
+      this.documents.deleteExpired(Date.now()),
     );
   }
-}
-
-function revokedDocId(familyId: string): string {
-  return `${REVOKED_PREFIX}${familyId}`;
-}
-
-function tombstone(familyId: string): RefreshDocument {
-  return {
-    familyId: revokedDocId(familyId),
-    firstIssuedAtMs: Date.now(),
-    clientId: '',
-    resource: '',
-    scope: null,
-    encryptedRefreshToken: '',
-    consumedAtMs: null,
-  };
-}
-
-function toDocument(record: RefreshStoreRecord, consumedAtMs: number | null): RefreshDocument {
-  return {
-    familyId: record.familyId,
-    firstIssuedAtMs: record.firstIssuedAtMs,
-    clientId: record.clientId,
-    resource: record.resource,
-    scope: record.scope ?? null,
-    encryptedRefreshToken: record.encryptedRefreshToken,
-    consumedAtMs,
-  };
-}
-
-function toRecord(doc: RefreshDocument): RefreshStoreRecord {
-  return {
-    familyId: doc.familyId,
-    firstIssuedAtMs: doc.firstIssuedAtMs,
-    clientId: doc.clientId,
-    resource: doc.resource,
-    scope: doc.scope ?? undefined,
-    encryptedRefreshToken: doc.encryptedRefreshToken,
-  };
-}
-
-function parseDocument(value: unknown): RefreshDocument {
-  if (!isRefreshDocument(value)) {
-    throw new RefreshStoreError('Invalid Firestore refresh document');
-  }
-  return value;
-}
-
-function isOptionalTimestamp(value: unknown): value is number | null {
-  return value === null || (typeof value === 'number' && Number.isSafeInteger(value));
-}
-
-function isRefreshDocument(value: unknown): value is RefreshDocument {
-  if (typeof value !== 'object' || value === null) return false;
-  const doc = value as Record<string, unknown>;
-  return (
-    typeof doc.familyId === 'string' &&
-    typeof doc.firstIssuedAtMs === 'number' &&
-    Number.isSafeInteger(doc.firstIssuedAtMs) &&
-    typeof doc.clientId === 'string' &&
-    typeof doc.resource === 'string' &&
-    (doc.scope === null || typeof doc.scope === 'string') &&
-    typeof doc.encryptedRefreshToken === 'string' &&
-    isOptionalTimestamp(doc.consumedAtMs)
-  );
 }

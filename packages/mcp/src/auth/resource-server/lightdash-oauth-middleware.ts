@@ -1,15 +1,12 @@
-import { requirePublicUrl } from '../../config/public-url.js';
 import { sendJson } from '../../transports/http-response.js';
 import { extractBearerToken } from '../bearer.js';
-import { resourceOriginForRequest } from '../oauth-broker/invoke-origins.js';
 import { verifyMcpAccessToken } from '../oauth-broker/mcp-access-token.js';
 
 import { validateLightdashAccessToken } from './lightdash-token-validation.js';
 import {
-  buildOAuthProtectedResourceMetadata,
+  protectedResourceUri,
   getProtectedResourceMetadataPathUrl,
 } from './oauth-protected-resource.js';
-import { hasRequiredScopes } from './token-scopes.js';
 import { TokenValidationError } from './token-validation-error.js';
 import { buildWwwAuthenticateHeader } from './www-authenticate.js';
 
@@ -22,8 +19,6 @@ export interface OAuthAuthSuccess {
   /** Server-held downstream Lightdash credential. Never sourced directly from the MCP bearer. */
   accessToken: string;
   user: ValidatedLightdashUser;
-  /** MCP authorization scopes carried by the broker-issued token. */
-  scopes: string[] | undefined;
 }
 
 export interface OAuthAuthFailure {
@@ -40,9 +35,8 @@ export type OAuthAuthResult = OAuthAuthFailure | OAuthAuthSuccess;
 export function buildBearerRequiredFailure(
   config: McpHttpConfig,
   mcpPath: string,
-  resourceOrigin: string,
 ): OAuthAuthFailure {
-  const resourceMetadataUrl = getProtectedResourceMetadataPathUrl(config, mcpPath, resourceOrigin);
+  const resourceMetadataUrl = getProtectedResourceMetadataPathUrl(config, mcpPath);
   const scope = config.requiredScopes.join(' ');
   return {
     ok: false,
@@ -53,12 +47,6 @@ export function buildBearerRequiredFailure(
     },
     wwwAuthenticate: buildWwwAuthenticateHeader({ resourceMetadataUrl, scope }),
   };
-}
-
-function parseBrokerScopes(scope: string | undefined): string[] | undefined {
-  if (!scope) return undefined;
-  const scopes = scope.split(/\s+/).filter(Boolean);
-  return scopes.length > 0 ? scopes : undefined;
 }
 
 function invalidMcpTokenFailure(resourceMetadataUrl: string, scope: string): OAuthAuthFailure {
@@ -84,22 +72,13 @@ export async function authenticateLightdashOAuth(
   config: McpHttpConfig,
   mcpPath: string,
 ): Promise<OAuthAuthResult> {
-  const resourceOrigin = resourceOriginForRequest(
-    req,
-    config.invokeOrigins,
-    requirePublicUrl(config, 'OAuth resource origin'),
-  );
-  const resourceMetadataUrl = getProtectedResourceMetadataPathUrl(config, mcpPath, resourceOrigin);
-  const expectedResource = buildOAuthProtectedResourceMetadata(
-    config,
-    mcpPath,
-    resourceOrigin,
-  ).resource;
+  const resourceMetadataUrl = getProtectedResourceMetadataPathUrl(config, mcpPath);
+  const expectedResource = protectedResourceUri(config, mcpPath);
   const scope = config.requiredScopes.join(' ');
   const token = extractBearerToken(req);
 
   if (!token) {
-    return buildBearerRequiredFailure(config, mcpPath, resourceOrigin);
+    return buildBearerRequiredFailure(config, mcpPath);
   }
 
   // The MCP resource server accepts only tokens minted by its co-located authorization
@@ -110,34 +89,14 @@ export async function authenticateLightdashOAuth(
     return invalidMcpTokenFailure(resourceMetadataUrl, scope);
   }
 
-  const scopes = parseBrokerScopes(brokerToken.scope);
-  if (config.requiredScopes.length > 0 && !hasRequiredScopes(scopes ?? [], config.requiredScopes)) {
-    const missingScopes = config.requiredScopes.filter(
-      (requiredScope) => !(scopes ?? []).includes(requiredScope),
-    );
-    return {
-      ok: false,
-      status: 403,
-      body: {
-        error: 'insufficient_scope',
-        error_description: `Missing required OAuth scopes: ${missingScopes.join(', ')}`,
-      },
-      wwwAuthenticate: buildWwwAuthenticateHeader({
-        resourceMetadataUrl,
-        scope: config.requiredScopes.join(' '),
-        error: 'insufficient_scope',
-        errorDescription: `Missing required OAuth scopes: ${missingScopes.join(', ')}`,
-      }),
-    };
-  }
-
+  // OAuth mode refuses required scopes at startup (ADR-0006): authorization is Lightdash
+  // RBAC plus the profile tool surface.
   try {
     const user = await validateLightdashAccessToken(config, brokerToken.lightdashAccessToken);
     return {
       ok: true,
       accessToken: brokerToken.lightdashAccessToken,
       user,
-      scopes,
     };
   } catch (error) {
     if (error instanceof TokenValidationError && error.reason === 'upstream_unavailable') {
