@@ -67,7 +67,7 @@ export const dashboardUpdateBodySchema = z
   })
   .strict()
   .refine((value) => Object.keys(value).length > 0, {
-    message: 'Dashboard update body must include at least one field',
+    error: 'Dashboard update body must include at least one field',
   });
 
 /**
