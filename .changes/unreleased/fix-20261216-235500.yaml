@@ -1,0 +1,3 @@
+kind: fix
+body: Pin semver 7.8.6, cross-spawn 7.1.2, minimatch 11.0.12, and tar 8.1.5 so `pnpm audit -r` is clean.
+time: 2026-12-16T23:55:00+09:00

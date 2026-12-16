@@ -1,69 +1,33 @@
 packages:
   - packages/*
 
+# 7 days. Releases younger than this are not installable or reported as updates.
+minimumReleaseAge: 10080
+
+# typescript-eslint 8.75 refuses TypeScript 7, and no 6.x is newer than 6.0.3.
+update:
+  ignoreDeps:
+    - typescript
+
 allowBuilds:
   protobufjs: false
   unrs-resolver: true
 
-minimumReleaseAgeExclude:
-  - '@types/node@25.9.3'
-  - '@typescript-eslint/*'
-  - '@vitest/eslint-plugin'
-  - '@napi-rs/wasm-runtime'
-  - baseline-browser-mapping
-  - caniuse-lite
-  - electron-to-chromium
-  - eslint-plugin-unicorn
-  - form-data
-  - hono
-  - knip
-  - prettier
-  - semver
-  - side-channel
-  - vite
-  - axios
-  - brace-expansion
-  - postcss
-  - fast-uri
-  - tar
-  - js-yaml
-  - nanoid
-  - smol-toml
-  - '@modelcontextprotocol/server'
-  - '@modelcontextprotocol/node'
-  - '@modelcontextprotocol/client'
-  - '@modelcontextprotocol/core'
-  - source-map-js
-  - source-map-js@1.2.2
-  - '@hono/node-server'
-  - redis
-  - '@redis/*'
-  - hono@4.12.34
-  - brace-expansion@5.0.12
-  - browserslist@4.28.7
-  - zod@4.6.7
-  - vitest@4.1.11
-  - '@vitest/mocker@4.1.11'
-  - smol-toml@1.8.1
-  - '@vitest/mocker@4.1.12'
-  - minimatch@11.0.1
-  - '@hono/node-server@2.1.6'
-  - hono@4.13.16
 overrides:
   form-data: '>=4.0.6'
-  cross-spawn: 7.1.0
+  cross-spawn: 7.1.2
   js-yaml: 4.3.2
   nanoid: 3.3.18
   smol-toml: 1.9.1
-  minimatch: 11.0.9
-  semver: '>=7.8.4'
-  tar: '>=7.5.19'
-  vite: 8.1.6
+  minimatch: 11.0.12
+  semver: 7.8.6
+  tar: 8.1.5
+  vite: 8.4.2
   follow-redirects: 1.16.2
   brace-expansion: 5.0.12
   postcss: '>=8.5.18'
   fast-uri: '>=3.1.4'
-  axios: 1.21.1
+  axios: 1.22.0
   source-map-js: 1.2.2
   browserslist: 4.28.7
   '@hono/node-server': '>=2.0.12'

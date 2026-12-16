@@ -17,11 +17,11 @@
   },
   "dependencies": {
     "@lightdash-tools/common": "workspace:*",
-    "axios": "1.21.1",
+    "axios": "1.22.0",
     "bottleneck": "^2.19.5"
   },
   "devDependencies": {
-    "@types/node": "^25.9.3"
+    "@types/node": "^26.6.11"
   },
   "publishConfig": {
     "access": "public"

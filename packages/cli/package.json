@@ -21,11 +21,11 @@
   "dependencies": {
     "@lightdash-tools/client": "workspace:*",
     "@lightdash-tools/common": "workspace:*",
-    "commander": "^15.0.0",
-    "yaml": "^2.9.0"
+    "commander": "^15.1.0",
+    "yaml": "^2.9.1"
   },
   "devDependencies": {
-    "@types/node": "^25.9.3"
+    "@types/node": "^26.6.11"
   },
   "publishConfig": {
     "access": "public"
