@@ -17,7 +17,7 @@
   },
   "dependencies": {
     "@lightdash-tools/common": "workspace:*",
-    "axios": "1.21.1",
+    "axios": "1.22.0",
     "bottleneck": "^2.19.5"
   },
   "devDependencies": {
