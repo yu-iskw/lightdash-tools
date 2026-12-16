@@ -4,9 +4,12 @@ import { fileURLToPath } from 'node:url';
 import { defineConfig } from 'vitest/config';
 
 import { GLOBAL_THRESHOLDS } from './coverage-thresholds.mjs';
+import { partitionPackageTests } from './scripts/vitest-isolation.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const rootDir = path.resolve(__dirname);
+const { isolated, shared } = partitionPackageTests(rootDir);
+const testExclude = ['node_modules', '.trunk'];
 
 export default defineConfig({
   resolve: {
@@ -16,8 +19,28 @@ export default defineConfig({
     },
   },
   test: {
-    include: ['packages/*/src/**/*.{test,spec}.ts'],
-    exclude: ['node_modules', '.trunk'],
+    // Projects do not inherit root include. Coverage stays here, once for the process.
+    // Shared workers reuse the module graph. Mock and env-writing files stay isolated.
+    projects: [
+      {
+        extends: true,
+        test: {
+          name: 'isolated',
+          isolate: true,
+          include: isolated,
+          exclude: testExclude,
+        },
+      },
+      {
+        extends: true,
+        test: {
+          name: 'shared',
+          isolate: false,
+          include: [...shared, 'scripts/vitest-isolation.test.mjs'],
+          exclude: testExclude,
+        },
+      },
+    ],
     coverage: {
       provider: 'v8',
       reporter: ['text', 'json-summary', 'json'],
