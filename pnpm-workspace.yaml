@@ -4,6 +4,11 @@ packages:
 # 7 days. Releases younger than this are not installable or reported as updates.
 minimumReleaseAge: 10080
 
+# typescript-eslint 8.75 refuses TypeScript 7, and no 6.x is newer than 6.0.3.
+update:
+  ignoreDeps:
+    - typescript
+
 allowBuilds:
   protobufjs: false
   unrs-resolver: true
