@@ -1,0 +1,3 @@
+kind: test
+body: Share a Vitest worker across tests that do not mock modules or write the environment
+time: 2026-12-16T18:40:00+09:00
