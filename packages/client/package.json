@@ -21,7 +21,7 @@
     "bottleneck": "^2.19.5"
   },
   "devDependencies": {
-    "@types/node": "^25.9.3"
+    "@types/node": "^26.6.11"
   },
   "publishConfig": {
     "access": "public"
